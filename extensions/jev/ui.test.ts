@@ -161,3 +161,39 @@ test('ignores Enter on an empty field', () => {
   assert.deepEqual(recorded.stored, []);
   assert.deepEqual(closed, []);
 });
+
+test('renders runtime status, model, thresholds and calibrated muted rules when supplied', () => {
+  const tui = { requestRender() {} } as unknown as TUI;
+  const theme = {
+    fg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+  } as unknown as Theme;
+  const ctx = {
+    mode: 'tui',
+    ui: { notify() {} },
+  } as unknown as ExtensionContext;
+
+  const overlay = new JevKeyOverlay(
+    tui,
+    theme,
+    () => {},
+    {
+      store() {},
+      clear() {},
+      retry() {},
+      origin: () => 'config',
+      usage: () => 5,
+      refresh() {},
+      status: () => JEV_STATUS.ready,
+      model: () => 'jev-1.13.0',
+      thresholds: () => ({ cutoff: 0.8, gate: 0.6 }),
+      mutedRules: () => ['comments', 'fail-fast'],
+    },
+    ctx,
+  );
+  const rendered = renderedMask(overlay, 80);
+  assert.match(rendered, /status: jev: ready/);
+  assert.match(rendered, /model: jev-1\.13\.0/);
+  assert.match(rendered, /thresholds: cutoff 0\.80 · gate 0\.60/);
+  assert.match(rendered, /muted \(calibrated\): comments, fail-fast/);
+});

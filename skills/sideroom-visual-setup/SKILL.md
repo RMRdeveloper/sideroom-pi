@@ -1,10 +1,10 @@
 ---
 name: sideroom-visual-setup
 description: "Enable, review, or troubleshoot precise Sideroom visual context in a web project, including child projects and development servers in Docker. Use for requests such as 'Activa el contexto visual preciso'; not for ordinary UI changes or browser automation."
+whenToUse: Use when enabling, reviewing, or troubleshooting precise browser-to-source compiler locations in a web project with sideroom_visual_setup. Do not use for ordinary UI changes or browser automation.
 license: MIT
 metadata:
   author: RMRdeveloper
-  version: "1.0"
 ---
 
 # Visual context setup

@@ -22,9 +22,10 @@ export class JevReviewQueue {
   enqueue(job: ReviewJob): Promise<void> | undefined {
     this.invalidate(job.key);
     const controller = new AbortController();
-    const signal = job.signal === undefined
-      ? controller.signal
-      : AbortSignal.any([controller.signal, job.signal]);
+    const signal =
+      job.signal === undefined
+        ? controller.signal
+        : AbortSignal.any([controller.signal, job.signal]);
     const review = { ...job, controller, signal };
     if (this.queued.size >= MAX_QUEUED_REVIEWS) {
       this.waiting.add(review);
@@ -37,7 +38,11 @@ export class JevReviewQueue {
 
   private async enqueueWhenReady(job: QueuedReview): Promise<void> {
     try {
-      while (this.queued.size >= MAX_QUEUED_REVIEWS && this.running !== undefined && !job.signal.aborted) {
+      while (
+        this.queued.size >= MAX_QUEUED_REVIEWS &&
+        this.running !== undefined &&
+        !job.signal.aborted
+      ) {
         await this.running;
       }
       if (!job.signal.aborted) {
@@ -61,7 +66,10 @@ export class JevReviewQueue {
         job.controller.abort();
       }
     }
-    if (this.active?.key === path || this.active?.dependencies?.includes(path)) {
+    if (
+      this.active?.key === path ||
+      this.active?.dependencies?.includes(path)
+    ) {
       this.active.controller.abort();
     }
   }
@@ -79,7 +87,38 @@ export class JevReviewQueue {
     this.failures = [];
   }
 
-  async drain(): Promise<void> {
+  async drain(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted === true) {
+      return;
+    }
+    if (timeoutMs === undefined && signal === undefined) {
+      await this.drainAll();
+      return;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    const stop = new Promise<void>((resolve) => {
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(resolve, timeoutMs);
+      }
+      if (signal !== undefined) {
+        onAbort = resolve;
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+    try {
+      await Promise.race([this.drainAll(), stop]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      if (signal !== undefined && onAbort !== undefined) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
+  }
+
+  private async drainAll(): Promise<void> {
     while (this.running !== undefined || this.waiting.size > 0) {
       await this.running;
     }

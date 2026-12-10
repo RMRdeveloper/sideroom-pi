@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   askJev,
+  askJevRequest,
   classifyStatus,
   createFetchTransport,
   JEV_FAILURE,
   type JevTransport,
 } from './client.ts';
-import { buildFileState, JEV_ENDPOINT } from './model.ts';
+import { buildFileState, buildRequestBody, JEV_ENDPOINT } from './model.ts';
 
 const FILE = buildFileState('src/a.ts', 'const a = 1;\n', 'edit', []);
 
@@ -28,7 +29,7 @@ test('returns findings, and the served model, from a good answer', async () => {
   const attempt = await askJev(
     transportReturning(
       200,
-      '{"model":"jev-1.13.0","answers":{"guard-clauses":{"type":"noul","noul":0.88}}}',
+      '{"model":"jev-1.13.0","answers":{"would-reject":{"type":"noul","noul":0.9},"guard-clauses":{"type":"noul","noul":0.88}}}',
     ),
     'key',
     FILE,
@@ -39,6 +40,34 @@ test('returns findings, and the served model, from a good answer', async () => {
   assert.equal(attempt.model, 'jev-1.13.0');
   assert.deepEqual(attempt.findings, [
     { ruleId: 'guard-clauses', probability: 0.88 },
+  ]);
+});
+
+test('suppresses findings when the global gate stays below threshold and supports custom thresholds', async () => {
+  const suppressed = await askJev(
+    transportReturning(
+      200,
+      '{"model":"jev-1.13.0","answers":{"would-reject":{"noul":0.4},"guard-clauses":{"noul":0.95}}}',
+    ),
+    'key',
+    FILE,
+    undefined,
+  );
+  assert.deepEqual(suppressed.findings, []);
+
+  const custom = await askJevRequest({
+    transport: transportReturning(
+      200,
+      '{"model":"jev-1.13.0","answers":{"would-reject":{"noul":0.4},"guard-clauses":{"noul":0.72}}}',
+    ),
+    apiKey: 'key',
+    requestBody: buildRequestBody(FILE),
+    signal: undefined,
+    cutoff: 0.7,
+    gate: 0.4,
+  });
+  assert.deepEqual(custom.findings, [
+    { ruleId: 'guard-clauses', probability: 0.72 },
   ]);
 });
 
@@ -172,4 +201,25 @@ test('cuts the request when the run is aborted', async () => {
   assert.equal(signals[0]?.aborted, false);
   controller.abort();
   assert.equal(signals[0]?.aborted, true);
+});
+
+test('supports overriding the endpoint on createFetchTransport', async () => {
+  const urls: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    urls.push(String(url));
+    return new Response('{"answers":{}}', { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const transport = createFetchTransport({
+      endpoint: 'https://jev.internal/v1/systemone',
+      timeoutMs: 1_000,
+    });
+    await transport({ apiKey: 'secret', body: '{}', signal: undefined });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  assert.deepEqual(urls, ['https://jev.internal/v1/systemone']);
 });

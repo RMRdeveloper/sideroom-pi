@@ -3,11 +3,21 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import type {
-  ExtensionAPI,
-  ExtensionContext,
+import {
+  createEventBus,
+  type ExtensionAPI,
+  type ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
-import { isReviewNote, REVIEW_NOTE_EVENT } from '../shared/review-note.ts';
+import {
+  DEFAULT_SIDEROOM_SETTINGS,
+  type SideroomSettings,
+} from '../shared/config.ts';
+import {
+  hasPendingJevNotes,
+  isReviewNote,
+  pullJevNotes,
+  REVIEW_NOTE_EVENT,
+} from '../shared/review-note.ts';
 import type { JevHttpRequest, JevTransport } from './client.ts';
 import {
   createJevGuardState,
@@ -31,8 +41,11 @@ interface Harness {
   readonly cwd: string;
   readonly ctx: ExtensionContext;
   readonly guardState: JevGuardState;
+  readonly hasPendingCodeNotes: () => boolean;
+  readonly pullCodeNotes: () => string | undefined;
   apiKey: string | undefined;
   signal: AbortSignal | undefined;
+  settings: SideroomSettings;
   transport: JevTransport;
 }
 
@@ -48,16 +61,50 @@ interface SentState {
 
 function createHarness(): Harness {
   const cwd = mkdtempSync(join(tmpdir(), 'sideroom-jev-guard-'));
+  const bus = createEventBus();
+  const handlers = new Map<string, EventHandler>();
+  const statuses: JevStatus[] = [];
+  const requests: JevHttpRequest[] = [];
+  const notes: string[] = [];
+  const guardState = createJevGuardState();
+
+  const api = {
+    on(name: string, handler: EventHandler) {
+      handlers.set(name, handler);
+    },
+    events: {
+      on: (channel: string, handler: (payload: unknown) => void) =>
+        bus.on(channel, handler),
+      emit: (channel: string, payload: unknown) => bus.emit(channel, payload),
+    },
+  } as unknown as ExtensionAPI;
+
+  bus.on(REVIEW_NOTE_EVENT, (payload) => {
+    if (isReviewNote(payload)) {
+      notes.push(payload.text);
+    }
+  });
+
   const harness: Harness = {
-    handlers: new Map(),
-    statuses: [],
-    requests: [],
-    notes: [],
+    handlers,
+    statuses,
+    requests,
+    notes,
     cwd,
     ctx: {} as ExtensionContext,
-    guardState: createJevGuardState(),
+    guardState,
+    hasPendingCodeNotes: () => hasPendingJevNotes(api),
+    pullCodeNotes: () => {
+      const batch = pullJevNotes(api);
+      if (batch?.text === undefined) {
+        return undefined;
+      }
+      batch.confirmDelivered();
+      return batch.text;
+    },
     apiKey: 'test-key',
     signal: undefined,
+    settings: DEFAULT_SIDEROOM_SETTINGS,
     transport: async () => ({ status: 200, text: '{"answers":{}}' }),
   };
   const ctx = {
@@ -69,22 +116,9 @@ function createHarness(): Harness {
   } as unknown as ExtensionContext;
   Object.assign(harness, { ctx });
 
-  const api = {
-    on(name: string, handler: EventHandler) {
-      harness.handlers.set(name, handler);
-    },
-    events: {
-      on() {},
-      emit(channel: string, payload: unknown) {
-        if (channel === REVIEW_NOTE_EVENT && isReviewNote(payload)) {
-          harness.notes.push(payload.text);
-        }
-      },
-    },
-  } as unknown as ExtensionAPI;
-
   registerJevGuard(api, harness.guardState, {
     apiKey: () => harness.apiKey,
+    loadSettings: () => harness.settings,
     transport: (request) => {
       harness.requests.push(request);
       return harness.transport(request);
@@ -172,10 +206,10 @@ function sentPath(request: JevHttpRequest | undefined): string {
   return body.state.file.path;
 }
 
-function answering(noul: number): JevTransport {
+function answering(noul: number, gate = 0.9): JevTransport {
   return async () => ({
     status: 200,
-    text: `{"model":"jev-1.13.0","answers":{"guard-clauses":{"type":"noul","noul":${String(noul)}}}}`,
+    text: `{"model":"jev-1.13.0","answers":{"would-reject":{"type":"noul","noul":${String(gate)}},"guard-clauses":{"type":"noul","noul":${String(noul)}}}}`,
   });
 }
 
@@ -184,12 +218,11 @@ test('hands a finding to the review instead of the tool result', async () => {
     harness.transport = answering(0.93);
     assert.equal(await writeFile(harness), undefined);
 
-    assert.equal(harness.notes.length, 1);
-    assert.match(
-      harness.notes[0] ?? '',
-      /Sideroom Jev review flagged src\/example\.ts/,
-    );
-    assert.match(harness.notes[0] ?? '', /\[guard-clauses\]/);
+    assert.equal(harness.hasPendingCodeNotes(), true);
+    const pulled = harness.pullCodeNotes();
+    assert.match(pulled ?? '', /Sideroom Jev review \(model jev-1\.13\.0, advisory, never a gate\)/);
+    assert.match(pulled ?? '', /`src\/example\.ts` \[guard-clauses\] p=0\.93/);
+    assert.equal(harness.hasPendingCodeNotes(), false);
     assert.deepEqual(harness.statuses, [JEV_STATUS.ready]);
     assert.equal(harness.guardState.calls, 1);
   });
@@ -212,14 +245,14 @@ test('carries decomposition findings in the existing single advisory request', a
       assert.match(request.body, /"decomposition-by-intent":\{"type":"noul"/);
       return {
         status: 200,
-        text: '{"answers":{"decomposition-by-intent":{"noul":0.93}}}',
+        text: '{"answers":{"would-reject":{"noul":0.9},"decomposition-by-intent":{"noul":0.93}}}',
       };
     };
     assert.equal(await writeFile(harness, { content: source }), undefined);
     assert.equal(harness.requests.length, 1);
     assert.equal(harness.guardState.calls, 1);
-    assert.equal(harness.notes.length, 1);
-    assert.match(harness.notes[0] ?? '', /\[decomposition-by-intent\]/);
+    const pulled = harness.pullCodeNotes();
+    assert.match(pulled ?? '', /\[decomposition-by-intent\]/);
     assert.deepEqual(harness.statuses, [JEV_STATUS.ready]);
   });
 });
@@ -229,7 +262,7 @@ test('hands nothing over when every answer stays under the cutoff', async () => 
     harness.transport = answering(0.2);
     await writeFile(harness);
     assert.equal(harness.requests.length, 1);
-    assert.deepEqual(harness.notes, []);
+    assert.equal(harness.pullCodeNotes(), undefined);
   });
 });
 
@@ -313,6 +346,7 @@ test('sends the project-relative path however the model spelled it', async () =>
   await withHarness(async (harness) => {
     harness.transport = answering(0.95);
     await writeFile(harness, { path: join(harness.cwd, 'src/example.ts') });
+    assert.ok(harness.pullCodeNotes());
     await writeFile(harness, {
       path: './src/example.ts',
       toolCallId: 'w2',
@@ -321,7 +355,7 @@ test('sends the project-relative path however the model spelled it', async () =>
 
     assert.equal(sentPath(harness.requests[0]), join('src', 'example.ts'));
     assert.equal(sentPath(harness.requests[1]), join('src', 'example.ts'));
-    assert.equal(harness.notes.length, 1);
+    assert.equal(harness.pullCodeNotes(), undefined);
   });
 });
 
@@ -416,12 +450,13 @@ test('does not repeat the same rule on the same file twice in a turn', async () 
     harness.transport = answering(0.95);
 
     await writeFile(harness, { toolCallId: 'w1' });
+    assert.ok(harness.pullCodeNotes());
     await writeFile(harness, { toolCallId: 'w2' });
-    assert.equal(harness.notes.length, 1);
+    assert.equal(harness.pullCodeNotes(), undefined);
 
     input(harness, 'interactive');
     await writeFile(harness, { toolCallId: 'w3' });
-    assert.equal(harness.notes.length, 2);
+    assert.ok(harness.pullCodeNotes());
   });
 });
 
@@ -430,10 +465,11 @@ test('does not re-arm on a message typed while the run is active', async () => {
     harness.transport = answering(0.95);
 
     await writeFile(harness, { toolCallId: 'w1' });
+    assert.ok(harness.pullCodeNotes());
     input(harness, 'interactive', 'steer');
     input(harness, 'interactive', 'followUp');
     await writeFile(harness, { toolCallId: 'w2' });
-    assert.equal(harness.notes.length, 1);
+    assert.equal(harness.pullCodeNotes(), undefined);
   });
 });
 
@@ -442,9 +478,10 @@ test('does not re-arm on extension-sourced input', async () => {
     harness.transport = answering(0.95);
 
     await writeFile(harness, { toolCallId: 'w1' });
+    assert.ok(harness.pullCodeNotes());
     input(harness, 'extension');
     await writeFile(harness, { toolCallId: 'w2' });
-    assert.equal(harness.notes.length, 1);
+    assert.equal(harness.pullCodeNotes(), undefined);
   });
 });
 
@@ -543,7 +580,7 @@ test('reviews successful questionnaires without sending user answers or changing
   await withHarness(async (harness) => {
     harness.transport = async () => ({
       status: 200,
-      text: '{"answers":{"question-options":{"noul":0.95}}}',
+      text: '{"answers":{"would-reject":{"noul":0.9},"question-options":{"noul":0.95}}}',
     });
     const returned = await workflowResult(harness, {
       toolName: 'sideroom_ask',
@@ -636,7 +673,7 @@ test('reviews completed tasks against bounded source and check status, excluding
     });
     harness.transport = async () => ({
       status: 200,
-      text: '{"answers":{"board-completion":{"noul":0.95}}}',
+      text: '{"answers":{"would-reject":{"noul":0.9},"board-completion":{"noul":0.95}}}',
     });
     await workflowResult(harness, {
       toolName: 'sideroom_todo',
@@ -689,7 +726,10 @@ test('does not await HTTP in tool_result and collects the result at settle', asy
     const pending = new Promise<void>((resolve) => { release = resolve; });
     harness.transport = async () => {
       await pending;
-      return { status: 200, text: '{"answers":{"question-options":{"noul":0.95}}}' };
+      return {
+        status: 200,
+        text: '{"answers":{"would-reject":{"noul":0.9},"question-options":{"noul":0.95}}}',
+      };
     };
     const outcome = handlerOf(harness, 'tool_result')({
       toolName: 'sideroom_ask', toolCallId: 'ask', input: askInput,
@@ -714,7 +754,10 @@ test('a session reset discards a late HTTP result even when transport ignores ca
     const pending = new Promise<void>((resolve) => { release = resolve; });
     harness.transport = async () => {
       await pending;
-      return { status: 200, text: '{"answers":{"question-options":{"noul":0.95}}}' };
+      return {
+        status: 200,
+        text: '{"answers":{"would-reject":{"noul":0.9},"question-options":{"noul":0.95}}}',
+      };
     };
     handlerOf(harness, 'tool_result')({
       toolName: 'sideroom_ask', toolCallId: 'ask', input: askInput,
@@ -761,5 +804,132 @@ test('superseding a file review cancels the old response and keeps surviving add
     assert.equal(harness.requests.length, 2);
     const latest = JSON.parse(harness.requests[1]?.body ?? '{}') as { state: { change: { addedLines: string[] } } };
     assert.deepEqual(latest.state.change.addedLines, ['export const first = 1;', 'export const second = 2;']);
+  });
+});
+
+test('suppresses findings when the global review gate stays below threshold', async () => {
+  await withHarness(async (harness) => {
+    harness.transport = answering(0.99, 0.4);
+    await writeFile(harness);
+    assert.equal(harness.requests.length, 1);
+    assert.equal(harness.pullCodeNotes(), undefined);
+  });
+});
+
+test('caps buffered code notes to maxNotes sorted by probability descending', async () => {
+  await withHarness(async (harness) => {
+    harness.settings = {
+      ...DEFAULT_SIDEROOM_SETTINGS,
+      jev: { ...DEFAULT_SIDEROOM_SETTINGS.jev, maxNotes: 2 },
+    };
+    const responses = [
+      '{"model":"jev-1.13.0","answers":{"would-reject":{"noul":0.9},"guard-clauses":{"noul":0.82},"fail-fast":{"noul":0.95}}}',
+      '{"model":"jev-1.13.0","answers":{"would-reject":{"noul":0.9},"immutability":{"noul":0.91}}}',
+    ];
+    let index = 0;
+    harness.transport = async () => ({
+      status: 200,
+      text: responses[index++] ?? '{"answers":{}}',
+    });
+
+    await writeFile(harness, { path: 'src/a.ts', toolCallId: 'w1' });
+    await writeFile(harness, { path: 'src/b.ts', toolCallId: 'w2' });
+
+    const pulled = harness.pullCodeNotes() ?? '';
+    const failFastIndex = pulled.indexOf('[fail-fast]');
+    const immutabilityIndex = pulled.indexOf('[immutability]');
+    assert.ok(failFastIndex > 0);
+    assert.ok(immutabilityIndex > failFastIndex);
+    assert.doesNotMatch(pulled, /\[guard-clauses\]/);
+  });
+});
+
+test('clears stale buffered notes when a file is re-edited before delivery', async () => {
+  await withHarness(async (harness) => {
+    harness.transport = answering(0.95);
+    await writeFile(harness, {
+      path: 'src/example.ts',
+      content: 'const a = 1;\n',
+      toolCallId: 'w1',
+    });
+    assert.equal(harness.hasPendingCodeNotes(), true);
+
+    harness.transport = answering(0.2);
+    await writeFile(harness, {
+      path: 'src/example.ts',
+      content: 'const a = 1;\nconst b = 2;\n',
+      toolCallId: 'w2',
+    });
+    assert.equal(harness.hasPendingCodeNotes(), false);
+    assert.equal(harness.pullCodeNotes(), undefined);
+  });
+});
+
+test('never sends sensitive or hidden edited files to Jev', async () => {
+  await withHarness(async (harness) => {
+    await writeFile(harness, { path: '.env.ts', toolCallId: 'w1' });
+    await writeFile(harness, { path: 'src/secret.ts', toolCallId: 'w2' });
+    await writeFile(harness, { path: '.hidden/app.ts', toolCallId: 'w3' });
+    assert.equal(harness.requests.length, 0);
+    assert.deepEqual(harness.statuses, []);
+  });
+});
+
+test('recovers automatically from an auth halt when the API key changes', async () => {
+  await withHarness(async (harness) => {
+    harness.transport = async () => ({ status: 401, text: '' });
+    await writeFile(harness, { toolCallId: 'w1' });
+    assert.equal(guardStatus(harness.guardState), JEV_STATUS.auth);
+
+    await writeFile(harness, { toolCallId: 'w2' });
+    assert.equal(harness.requests.length, 1);
+
+    harness.apiKey = 'rotated-key';
+    harness.transport = answering(0.95);
+    await writeFile(harness, { toolCallId: 'w3' });
+    assert.equal(harness.requests.length, 2);
+    assert.equal(guardStatus(harness.guardState), JEV_STATUS.ready);
+    assert.ok(harness.pullCodeNotes());
+  });
+});
+
+test('mutes low-acceptance rules across turns when calibration is enabled', async () => {
+  await withHarness(async (harness) => {
+    harness.settings = {
+      ...DEFAULT_SIDEROOM_SETTINGS,
+      jev: { ...DEFAULT_SIDEROOM_SETTINGS.jev, calibrate: true },
+    };
+    harness.transport = answering(0.95);
+
+    for (let turn = 0; turn < 10; turn += 1) {
+      input(harness, 'interactive');
+      await writeFile(harness, {
+        path: `src/file-${String(turn)}.ts`,
+        toolCallId: `w${String(turn)}`,
+      });
+      assert.ok(harness.pullCodeNotes());
+    }
+
+    input(harness, 'interactive');
+    await writeFile(harness, { path: 'src/file-10.ts', toolCallId: 'w10' });
+    assert.equal(harness.hasPendingCodeNotes(), false);
+    assert.equal(harness.pullCodeNotes(), undefined);
+  });
+});
+
+test('observes PowerShell check runs for workflow evidence', async () => {
+  await withHarness(async (harness) => {
+    writeFileSync(
+      join(harness.cwd, 'package.json'),
+      '{"scripts":{"check":"node check.js"}}',
+    );
+    callTool(harness, 'powershell', 'ps1', { command: 'npm run check' });
+    await workflowResult(harness, {
+      toolName: 'powershell',
+      input: { command: 'npm run check' },
+      details: {},
+      isError: true,
+    });
+    assert.equal(harness.guardState.evidence.checks, 'failed');
   });
 });

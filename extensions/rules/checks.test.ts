@@ -105,6 +105,67 @@ test('leaves quoted directives alone, including multiline templates', () => {
   assert.deepEqual(ruleIdsFor('// explains why @ts-ignore is not used'), []);
 });
 
+test('flags swallowed errors across Go, Rust, Python, promises, and log-only catches', () => {
+  assert.deepEqual(
+    ruleIdsForLines(['if err != nil {}'], LANGUAGE.go),
+    ['explicit-error-handling'],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(['if err != nil {', '  _ = err', '}'], LANGUAGE.go),
+    ['explicit-error-handling'],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(['let _ = save();'], LANGUAGE.rust),
+    ['explicit-error-handling'],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(['save().ok();'], LANGUAGE.rust),
+    ['explicit-error-handling'],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(['except ValueError:', '    continue'], LANGUAGE.python),
+    ['explicit-error-handling'],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(['except ValueError:', '    return None'], LANGUAGE.python),
+    ['explicit-error-handling'],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(['run().catch(() => null);'], LANGUAGE.typescript),
+    ['explicit-error-handling'],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(['try {', '  run();', '} catch (error) {', '  console.error(error);', '}'], LANGUAGE.typescript),
+    ['explicit-error-handling'],
+  );
+  assert.deepEqual(
+    ruleIdsForLines(['try {', '  run();', '} catch (error) {', '  return false;', '}'], LANGUAGE.typescript),
+    ['explicit-error-handling'],
+  );
+});
+
+test('scopes debug artifacts per language and flags new language-specific markers', () => {
+  assert.deepEqual(ruleIdsFor('console.trace(user);', LANGUAGE.typescript), [
+    'debug-artifacts',
+  ]);
+  assert.deepEqual(ruleIdsFor('print(user);', LANGUAGE.typescript), []);
+  assert.deepEqual(ruleIdsFor('breakpoint()', LANGUAGE.python), [
+    'debug-artifacts',
+  ]);
+  assert.deepEqual(ruleIdsFor('fmt.Println(user)', LANGUAGE.go), [
+    'debug-artifacts',
+  ]);
+  assert.deepEqual(ruleIdsFor('System.out.println(user);', LANGUAGE.java), [
+    'debug-artifacts',
+  ]);
+});
+
+test('ignores TODO inside string literals and flags case-insensitive TODO comments and arr', () => {
+  assert.deepEqual(ruleIdsFor("const text = '// TODO: fixture';"), []);
+  assert.deepEqual(ruleIdsFor('// todo: remove me'), ['comments']);
+  assert.deepEqual(ruleIdsFor('const arr = [];'), ['clear-names']);
+});
+
 function ruleIdsFor(
   text: string,
   language: LanguageId = LANGUAGE.typescript,

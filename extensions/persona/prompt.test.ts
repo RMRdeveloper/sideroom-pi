@@ -92,10 +92,10 @@ test('names the tool text in the reminder and in the packaged guide', () => {
   const skill = readFileSync(PERSONA_SKILL_PATH, 'utf8');
   assert.match(
     skill,
-    /Apply the voice to everything the user reads: progress messages, final\s+answers, user-facing documentation, and the questions, options,\s+recommendations and task wording you write inside Sideroom tools\./,
+    /Apply it to everything the user reads: progress messages, final answers, user-facing\s+documentation, and the questions, options, recommendations and task wording you write\s+inside Sideroom tools\./,
   );
-  assert.match(skill, /## Fixed package messages/);
-  assert.match(skill, /Nothing blocks a question, an option label or a task description/);
+  assert.match(skill, /## Boundaries/);
+  assert.match(skill, /no detector inspects tool arguments/);
 });
 
 test('ships a skill that fits one read and stays in sync', () => {
@@ -103,18 +103,17 @@ test('ships a skill that fits one read and stays in sync', () => {
   assert.equal(skill.split('\n').length < 2_000, true);
   assert.equal(Buffer.byteLength(skill) < 50 * 1_024, true);
   assert.match(skill, /^---\nname: sideroom-persona\n/);
-  assert.match(skill, /^description: ".+"$/m);
-  assert.match(skill, /There is no other profile and nothing to/);
+  assert.match(skill, /^description: .+$/m);
+  assert.match(skill, /The persona is the only voice: there is no profile state/);
   for (const prohibition of PROHIBITIONS) {
     assert.equal(skill.includes(prohibition.id), true, prohibition.id);
   }
   assert.match(skill, /Plain means everyday words, not more words/);
-  assert.match(skill, /fires three times degrades to a steer/);
-  assert.match(skill, /three steers are sent per\s+agent run/);
-  assert.match(skill, /triggerTurn: false/);
+  assert.match(skill, /degrades after 3 fires/);
+  assert.match(skill, /settle continuation/);
   assert.match(skill, /Where is the session-scoped work board\?/);
   assert.match(skill, /Your work list stays with this conversation/);
-  assert.match(skill, /Replace a user's unnecessary technical term/);
+  assert.match(skill, /Replace an unnecessary term with everyday words/);
   assert.match(skill, /cache \(stored results\)/);
 });
 

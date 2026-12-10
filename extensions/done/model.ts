@@ -15,7 +15,7 @@ const TEST_DIRECTORY = /(?:^|\/)(?:__tests__|tests?|specs?)(?:\/|$)/;
 const TEST_FILE =
   /(?:^|\/)(?:test_[\w.-]*\.py|[\w.-]*[._](?:test|spec)\.[\w.-]+|[\w.-]*(?:Test|Tests)\.java)$/;
 
-const SOURCE_FILE = /\.(?:[cm]?js|jsx|ts|tsx|go|java|php|py|rs)$/i;
+const SOURCE_FILE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx|go|java|php|pyi?|rs)$/i;
 
 export function createDoneState(): DoneState {
   return {

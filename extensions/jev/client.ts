@@ -1,3 +1,4 @@
+import { DEFAULT_JEV_TIMEOUT_MS } from '../shared/config.ts';
 import {
   buildRequestBody,
   JEV_ENDPOINT,
@@ -8,7 +9,7 @@ import {
   readFindings,
 } from './model.ts';
 
-export const JEV_REQUEST_TIMEOUT_MS = 3_000;
+export const JEV_REQUEST_TIMEOUT_MS = DEFAULT_JEV_TIMEOUT_MS;
 
 export const JEV_FAILURE = {
   quota: 'quota',
@@ -49,11 +50,24 @@ export interface JevAttempt {
   readonly failure: JevFailure | undefined;
 }
 
+export interface FetchTransportOptions {
+  readonly timeoutMs?: number;
+  readonly endpoint?: string;
+}
+
 export function createFetchTransport(
-  timeoutMs: number = JEV_REQUEST_TIMEOUT_MS,
+  options: number | FetchTransportOptions = JEV_REQUEST_TIMEOUT_MS,
 ): JevTransport {
+  const timeoutMs =
+    typeof options === 'number'
+      ? options
+      : (options.timeoutMs ?? JEV_REQUEST_TIMEOUT_MS);
+  const endpoint =
+    typeof options === 'number'
+      ? JEV_ENDPOINT
+      : (options.endpoint ?? JEV_ENDPOINT);
   return async (request) => {
-    const response = await fetch(JEV_ENDPOINT, {
+    const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${request.apiKey}`,
@@ -112,6 +126,8 @@ interface JevRequestInput {
   readonly apiKey: string;
   readonly requestBody: JevRequestBody;
   readonly signal: AbortSignal | undefined;
+  readonly cutoff?: number;
+  readonly gate?: number;
 }
 
 export async function askJevRequest({
@@ -119,6 +135,8 @@ export async function askJevRequest({
   apiKey,
   requestBody,
   signal,
+  cutoff,
+  gate,
 }: JevRequestInput): Promise<JevAttempt> {
   const body = JSON.stringify(requestBody);
   let response: JevHttpResponse;
@@ -152,6 +170,7 @@ export async function askJevRequest({
     findings: readFindings(
       envelope,
       new Set(Object.keys(requestBody.questions)),
+      { cutoff, gate },
     ),
     model: envelope.model,
     failure: undefined,

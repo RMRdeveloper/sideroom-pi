@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildFileState, requestFitsBudget } from './model.ts';
+import { buildFileState, GATE_RULE_ID, requestFitsBudget } from './model.ts';
 import {
   buildAskReview,
   buildBoardReview,
@@ -35,8 +35,10 @@ test('reviews only parsed question wording, with no answers or conversation', ()
   });
   assert.ok(request && requestFitsBudget(request));
   assert.deepEqual(Object.keys(request.state as object), ['kind', 'questions']);
+  assert.ok(request.questions[GATE_RULE_ID]);
   assert.ok(request.questions['question-options']);
   assert.ok(request.questions['question-recommendation']);
+  assert.equal(buildAskReview(questionnaire, 'jev-custom')?.model, 'jev-custom');
   assert.doesNotMatch(JSON.stringify(request), /private chat|private answer/);
   assert.equal(buildAskReview({ questions: [] }), undefined);
   assert.equal(
@@ -120,8 +122,11 @@ test('uses an observed check result even without source and does not reconsider 
     items: completed,
     evidence,
     changedIds: new Set(['build']),
+    model: 'jev-custom',
   });
   assert.ok(request);
+  assert.equal(request.model, 'jev-custom');
+  assert.ok(request.questions[GATE_RULE_ID]);
   resetWorkflowEvidence(evidence);
   evidence.checks = 'failed';
   assert.equal(

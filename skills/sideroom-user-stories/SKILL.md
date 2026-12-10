@@ -1,78 +1,60 @@
 ---
 name: sideroom-user-stories
-description: "Write, revise, review, or split user stories and their acceptance criteria from a brief or existing ticket. Use for functional stories and technical enablement tickets, independent of the issue tracker. Use sideroom-grill for an open feature plan; this skill owns the resulting story, not implementation or ticket publication."
+description: Write, split or review a user story and its acceptance criteria. Use when a settled decision needs to become a story for product, development and QA.
+whenToUse: Use when a settled product or technical decision needs to become a user story, bug report, story split, or acceptance-criteria review. Do not use to explore unresolved requirements first (use sideroom-grill).
 license: MIT
 metadata:
   author: RMRdeveloper
-  version: "1.0"
 ---
 
 # Sideroom user stories
 
-## Scope and authority
+Produce a story that product, development and QA read the same way, without
+reconstructing the conversation. Write in the user's language and keep the project's
+domain terms.
 
-Produce stories that product, development, and QA can interpret alike without
-reconstructing the conversation. Write in the user's language, preserving the
-project's domain terms.
+## Authority
 
-Writing or reviewing a story authorizes text in the conversation only. Save a
-file, publish or edit a remote ticket, set metadata, or change workflow state
-only when the user requests that action. Story work does not authorize
-implementation, glossary edits, or architectural decisions.
+Text in the conversation only. Saving a file, publishing or editing a ticket, setting
+metadata or changing workflow state needs an explicit request. A story never
+authorizes implementation, glossary edits or architectural decisions.
 
-## Workflow
+## Steps
 
-1. **Read the available facts.** Start with the brief or existing ticket and
-   the relevant project conventions, glossary, approved specs, and linked
-   dependencies. Inspect code only for facts needed to distinguish current
-   behavior from the requested change; code does not establish product intent.
-   Reuse local ticket conventions, including required fields, without
-   importing another project's roles, boards, labels, estimates, or priorities.
-   If the tracker is available, search the relevant project for duplicates
-   before proposing a new ticket. Otherwise state that duplicates were not
-   checked; do not claim uniqueness or invent issue keys.
-2. **Identify the need.** State the actor receiving value, the capability,
-   the useful result, and the boundaries. Prefer a complete user outcome over
-   separate UI, API, and persistence stories. Split independently valuable
-   outcomes; use technical tasks for coordination or honor an explicitly
-   approved project split. Each proposed story must retain a clear result and
-   explain any real dependency.
-3. **Resolve material gaps.** Ask through `sideroom_ask` only about missing
-   facts or decisions that change scope or acceptance. Load
-   `../sideroom-grill/SKILL.md` when the broader feature plan is open, or
-   `../sideroom-architecture/SKILL.md` for an unresolved architectural choice.
-   Reuse settled answers rather than repeating an interview. If clarification
-   is unavailable or the user wants a draft, mark it as a draft and list open
-   questions separately. Never turn a proposed permission, rule, metric,
-   dependency, or error response into an agreed requirement.
-4. **Draft the story.** Read [templates](references/templates.md) before
-   drafting or rewriting. The normal output is a result-oriented title, a
-   story sentence, scope, and acceptance criteria. Add other sections only
-   when they clarify a real condition. A technical enablement story names
-   its consumer and the capability it enables. For a bug, use the bug format
-   instead of forcing a story sentence.
-5. **Review the result.** Read [review guidance](references/review.md) before
-   returning a draft or review. Trace each criterion to scope or a business
-   rule; remove accidental new work and repeated content. Check the successful
-   path and only the failure or boundary cases that can change the result.
-   A story is ready for review when each criterion has an objective pass/fail
-   result and no unresolved question changes the promised behavior. If that
-   gate fails, return the draft with its blockers, not a readiness claim.
+1. **Read the facts.** Start with the brief or ticket, the project conventions, the
+   glossary, approved specs and linked dependencies. Inspect code only to separate
+   current behavior from the requested change; code does not establish product intent.
+   Reuse local ticket conventions without importing another project's roles, boards,
+   labels, estimates or priorities. Search the tracker for duplicates when it is
+   available; otherwise say they were not checked, claim no uniqueness, and invent no
+   issue key.
+2. **Name the need.** State the actor who gets value, the capability, the useful
+   result and the boundaries. Prefer one complete outcome over separate UI, API and
+   persistence stories. Split outcomes that are valuable on their own, and keep each
+   story's result clear. A technical enablement story names its consumer and the
+   capability it enables.
+3. **Resolve the material gaps.** Ask only about facts or decisions that change scope
+   or acceptance. A story is a draft while a material question is open: mark it and
+   list the questions separately. An answer that was not accepted is not a requirement,
+   so a proposed permission, rule, metric, dependency or error response stays open.
+4. **Draft it.** Read [templates](references/templates.md) first. The normal shape is
+   a result-oriented title, the story sentence, the scope, and the acceptance criteria.
+   Add a section only when it carries a real condition. For a bug, use the bug format
+   instead of a story sentence.
+5. **Review it.** Read [review guidance](references/review.md) first. Trace each
+   criterion to the scope or a business rule, and remove work nobody asked for. Cover
+   the successful path and the failure or boundary cases that change the result. The
+   story is ready when every criterion has an objective pass or fail; when it is not,
+   return the draft with its blockers instead of claiming readiness.
 
-## Output boundaries
+## Output
 
-For a review, report concrete ambiguities, missing outcomes, or unsupported
-requirements; propose corrected wording without silently expanding scope.
-For a split, show each story and explain the actual dependency between them.
+A review reports concrete ambiguities, missing outcomes and unsupported requirements,
+with corrected wording and no silent scope growth. A split shows each story and the
+real dependency between them.
 
-Keep the ticket focused on need, behavior, rules, and observable results.
-Implementation steps, source paths, logs, and routine lint/build commands
-belong in implementation records. Link approved design decisions when needed;
-include their relevant behavioral consequences in the ticket itself. Technical
-contracts belong in acceptance only when they define the agreed deliverable.
-
-When publication is requested, confirm the destination and required metadata
-from project facts or the user, check duplicates, and explain blocking links
-in the correct direction: the prerequisite blocks the dependent. Report what
-was actually saved; if access or required facts are missing, return the draft
-and the missing information instead of claiming publication.
+Keep implementation steps, source paths, logs and routine commands out of the ticket.
+Link an approved design decision and carry its behavioral consequence into the ticket.
+Publish only on request: confirm the destination and metadata, check duplicates, and
+state dependency links in the right direction, where the prerequisite blocks the
+dependent. Report what was actually saved.

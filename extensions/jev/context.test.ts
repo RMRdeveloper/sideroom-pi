@@ -9,7 +9,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { buildContextualState } from './context.ts';
+import { buildContextualState, parseTsconfigAliases } from './context.ts';
 import { buildRequestBody, stateFitsBudget } from './model.ts';
 
 function withProject(run: (root: string) => void): void {
@@ -249,5 +249,158 @@ test('recognizes sibling convention tests without importing unrelated same-name 
     assert.ok(
       testState && buildRequestBody(testState).questions['test-quality'],
     );
+  });
+});
+
+test('parses tsconfig.json aliases with JSONC comments and trailing commas', () => {
+  const aliases = parseTsconfigAliases(
+    [
+      '{',
+      '  // line comment',
+      '  "compilerOptions": {',
+      '    "baseUrl": ".",',
+      '    /* block comment */',
+      '    "paths": {',
+      '      "@/*": ["src/*"],',
+      '      "@shared": ["src/shared/index.ts"],',
+      '    },',
+      '  },',
+      '}',
+    ].join('\n'),
+  );
+  assert.deepEqual(aliases, [
+    { prefix: '@/', suffix: '', wildcard: true, targets: ['src/*'] },
+    {
+      prefix: '@shared',
+      suffix: '',
+      wildcard: false,
+      targets: ['src/shared/index.ts'],
+    },
+  ]);
+  assert.throws(() => parseTsconfigAliases('{ broken json'), /invalid tsconfig/);
+});
+
+test('resolves TypeScript aliased imports and consumers from tsconfig.json', () => {
+  withProject((root) => {
+    add(
+      root,
+      'tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: '.',
+          paths: { '@/*': ['src/*'] },
+        },
+      }),
+    );
+    const body = "import { helper } from '@/lib/helper';\nexport const run = helper;";
+    add(root, 'src/main.ts', body);
+    add(root, 'src/lib/helper.ts', 'export const helper = () => 1;');
+    add(root, 'src/consumer.ts', "import { run } from '@/main';\nrun();");
+
+    const state = buildContextualState(root, 'src/main.ts', body, 'edit', [
+      { line: 2, text: 'export const run = helper;' },
+    ]);
+    assert.deepEqual(
+      state?.context.files.map((file) => [file.path, file.relation]),
+      [
+        ['src/consumer.ts', 'consumer'],
+        ['src/lib/helper.ts', 'imported'],
+      ],
+    );
+
+    const withoutConsumers = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'edit',
+      [{ line: 2, text: 'export const run = helper;' }],
+      { scanForConsumers: false },
+    );
+    assert.deepEqual(
+      withoutConsumers?.context.files.map((file) => [file.path, file.relation]),
+      [['src/lib/helper.ts', 'imported']],
+    );
+  });
+});
+
+test('warns once on invalid tsconfig.json without breaking relative imports', () => {
+  withProject((root) => {
+    const warnings: string[] = [];
+    add(root, 'tsconfig.json', '{ invalid');
+    add(root, 'src/dep.ts', 'export const dep = 1;');
+    const body = "import { dep } from './dep';\nexport const x = dep;";
+    add(root, 'src/main.ts', body);
+
+    const first = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'edit',
+      [{ line: 2, text: 'export const x = dep;' }],
+      { onWarning: (message) => warnings.push(message) },
+    );
+    const second = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'edit',
+      [{ line: 2, text: 'export const x = dep;' }],
+      { onWarning: (message) => warnings.push(message) },
+    );
+
+    assert.deepEqual(
+      first?.context.files.map((file) => file.path),
+      ['src/dep.ts'],
+    );
+    assert.deepEqual(
+      second?.context.files.map((file) => file.path),
+      ['src/dep.ts'],
+    );
+    assert.equal(warnings.length, 1);
+  });
+});
+
+test('refuses to build state for a sensitive or hidden edited file', () => {
+  withProject((root) => {
+    add(root, 'src/secret-config.ts', 'export const token = "x";');
+    add(root, '.hidden/app.ts', 'export const hidden = true;');
+    assert.equal(
+      buildContextualState(
+        root,
+        'src/secret-config.ts',
+        'export const token = "x";',
+        'edit',
+        [{ line: 1, text: 'export const token = "x";' }],
+      ),
+      undefined,
+    );
+    assert.equal(
+      buildContextualState(
+        root,
+        '.hidden/app.ts',
+        'export const hidden = true;',
+        'edit',
+        [{ line: 1, text: 'export const hidden = true;' }],
+      ),
+      undefined,
+    );
+  });
+});
+
+test('skips related files when maxRelatedFiles is zero', () => {
+  withProject((root) => {
+    add(root, 'src/dep.ts', 'export const dep = 1;');
+    const body = "import { dep } from './dep';\nexport const x = dep;";
+    add(root, 'src/main.ts', body);
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'edit',
+      [{ line: 2, text: 'export const x = dep;' }],
+      { maxRelatedFiles: 0 },
+    );
+    assert.deepEqual(state?.context.files, []);
+    assert.equal(state?.context.partial, true);
   });
 });

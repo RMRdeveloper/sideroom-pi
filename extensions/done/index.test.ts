@@ -359,3 +359,21 @@ test('a check started after the latest edit can turn green', (t) => {
   assert.equal(run.status()?.green, true);
   assert.equal(run.status()?.outcome, 'passed');
 });
+
+test('observes powershell check commands alongside bash', (t) => {
+  const run = register();
+  t.after(run.close);
+  run.mutate();
+  run.emit('tool_call', {
+    toolName: 'powershell',
+    toolCallId: 'ps-check',
+    input: { command: 'npm run check' },
+  });
+  run.emit('tool_result', {
+    toolName: 'powershell',
+    toolCallId: 'ps-check',
+    isError: false,
+  });
+  assert.equal(run.status()?.green, true);
+  assert.equal(run.status()?.outcome, 'passed');
+});
