@@ -3,25 +3,36 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import {
+  createEventBus,
+  type ExtensionAPI,
+} from '@earendil-works/pi-coding-agent';
+import { readRulesStatus } from '../shared/rules-status.ts';
 import registerRules from './index.ts';
 
 type EventHandler = (event: never, ctx?: never) => unknown;
 
 interface Registered {
+  readonly api: ExtensionAPI;
   readonly handlers: Map<string, EventHandler>;
   readonly cwd: string;
 }
 
 function register(): Registered {
   const handlers = new Map<string, EventHandler>();
+  const bus = createEventBus();
   const api = {
     on(name: string, handler: EventHandler) {
       handlers.set(name, handler);
     },
+    events: {
+      on: (name: string, handler: (payload: unknown) => void) =>
+        bus.on(name, handler),
+      emit: (name: string, payload: unknown) => bus.emit(name, payload),
+    },
   } as unknown as ExtensionAPI;
   registerRules(api);
-  return { handlers, cwd: mkdtempSync(join(tmpdir(), 'sideroom-rules-')) };
+  return { api, handlers, cwd: mkdtempSync(join(tmpdir(), 'sideroom-rules-')) };
 }
 
 function writeEvent(toolCallId: string, path: string, content: string): never {
@@ -262,6 +273,58 @@ test('inspects only edit newText additions', () => {
       { cwd } as never,
     );
     assert.equal(decision, undefined);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('counts multiple violations of one rule in a single edit as one fire and exposes degraded rules and open notes', () => {
+  const { api, handlers, cwd } = register();
+  try {
+    const toolCall = handlers.get('tool_call');
+    const toolResult = handlers.get('tool_result');
+    assert.ok(toolCall);
+    assert.ok(toolResult);
+
+    const twoAny = 'const first: any = 1;\nconst second: any = 2;\n';
+    assert.equal(
+      (toolCall(writeEvent('a1', 'src/any.ts', twoAny), { cwd } as never) as { block?: boolean })?.block,
+      true,
+    );
+    assert.equal(
+      (toolCall(writeEvent('a2', 'src/any.ts', twoAny), { cwd } as never) as { block?: boolean })?.block,
+      true,
+    );
+    assert.equal(
+      (toolCall(writeEvent('a3', 'src/any.ts', twoAny), { cwd } as never) as { block?: boolean })?.block,
+      true,
+    );
+    assert.equal(toolCall(writeEvent('a4', 'src/any.ts', twoAny), { cwd } as never), undefined);
+    toolResult(writeResultEvent('a4'));
+
+    assert.equal(
+      toolCall(writeEvent('w1', 'src/warn.ts', 'const data = 1;\n'), { cwd } as never),
+      undefined,
+    );
+    toolResult(writeResultEvent('w1'));
+
+    const status = readRulesStatus(api);
+    assert.deepEqual(status?.degradedRules, ['Explicit any']);
+    assert.deepEqual(status?.openNotes, [
+      { target: 'src/any.ts', rules: ['Explicit any'] },
+      { target: 'src/warn.ts', rules: ['Clear names'] },
+    ]);
+
+    assert.equal(
+      toolCall(writeEvent('w2', 'src/warn.ts', 'const userCount = 1;\n'), { cwd } as never),
+      undefined,
+    );
+    toolResult(writeResultEvent('w2'));
+
+    const afterClean = readRulesStatus(api);
+    assert.deepEqual(afterClean?.openNotes, [
+      { target: 'src/any.ts', rules: ['Explicit any'] },
+    ]);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

@@ -192,17 +192,23 @@ one to interview at all, `sideroom-domain-scaffold` reads the central
 domain code as source of truth, builds or completes `CONTEXT.md` on its
 own, and grills the conflicting terms once, at the end.
 
-### Codebase design — improve how the code grows
+### Codebase design & workflow skills
 
-`sideroom-codebase-design` reviews existing code, identifies where changes or
-growth create friction, and designs improvements with small interfaces and
-clear responsibilities. It considers growing features, teams, traffic, and
-data, using known needs and evidence rather than hypothetical infrastructure.
-Each recommendation explains the problem, benefit, cost, confidence, migration,
-and verification in text. It produces no diagrams or HTML reports. A review
-stays a review; when implementation is requested, it follows the authorized
-scope and preserves behavior and compatibility. See
-[skill activation](docs/skills.md) for routing and examples.
+Sideroom ships 13 packaged skills — 11 automatically discoverable by description
+(`sideroom-grill`, `sideroom-architecture`, `sideroom-codebase-design`,
+`sideroom-debug`, `sideroom-review`, `sideroom-test-design`,
+`sideroom-domain-modeling`, `sideroom-domain-scaffold`,
+`sideroom-user-stories`, `sideroom-persona`, `sideroom-visual-setup`) plus two
+marked `disable-model-invocation: true` (`sideroom-guidelines`, loaded by the
+pre-edit gate, and `sideroom-improve-architecture`, run explicitly via
+`/skill:sideroom-improve-architecture`).
+
+`sideroom-codebase-design` covers module deepening and comparing competing
+designs (inspired by John Ousterhout's *A Philosophy of Software Design* and
+Matt Pocock's module-deepening discipline); `sideroom-improve-architecture`
+runs whole-codebase architecture and growth audits in text without authorizing
+implementation on its own. See [skill activation](docs/skills.md) for routing
+and examples.
 
 ### Guidelines — a gate, not a novel
 
@@ -372,6 +378,21 @@ the original session evolve independently.
 - Compact widget: max five paths, reapplied below the board.
 - Extended view: `F8` toggles, `R` clears session history.
 - Links: OSC 8 `file://` — click behavior depends on your terminal.
+
+### Optional configuration (`sideroom.json`)
+
+Sideroom works zero-config out of the box. When you want to tune defaults
+without editing the package, add optional sections to
+`getAgentDir()/sideroom.json` (the same owner-only file used by `F10` for
+`jevApiKey`):
+
+- `guidelines`: `{ "ttlTurns": 1 }` — how many runs loaded guides stay warm before requiring a fresh load.
+- `review`: `{ "maxPasses": 2, "skipWhenVerified": false }` — bounded follow-up review passes per turn and optional skip when checks are green with no open notes.
+- `jev`: `{ "endpoint", "model", "cutoff": 0.8, "gate": 0.6, "maxNotes": 3, "timeoutMs": 3000, "maxRelatedFiles": 4, "scanForConsumers": false, "calibrate": false }`.
+
+In a **trusted** project (`ctx.isProjectTrusted()`), `sideroom_guidelines` also
+reads optional project-local overlays from `.pi/sideroom/guidelines.md` and
+`.pi/sideroom/languages/<guide>.md` (read-only; never written by Sideroom).
 
 ### Guidelines contract
 

@@ -26,7 +26,8 @@
     "cache:report": "node scripts/cache-report.mjs",
     "package:browser": "node scripts/package-browser.mjs",
     "check:if-blocks": "node scripts/check-if-blocks.mjs",
-    "check": "npm run types && npm run check:if-blocks && npm run lint && npm test"
+    "check:skills": "node scripts/check-skills.mjs",
+    "check": "npm run types && npm run check:if-blocks && npm run lint && npm test && npm run check:skills"
   },
   "engines": {
     "node": ">=22.19.0"

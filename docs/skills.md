@@ -13,30 +13,35 @@ does not need to name a skill for automatic selection.
 
 | Situation | Skill | Boundary |
 | --- | --- | --- |
-| Open requirements, behavior, or consequential decisions in a feature or plan | `sideroom-grill` | Unclear terminology is not required. Read project facts first; settled work proceeds without an interview. |
+| Open problem, brainstorming, or non-trivial plan with unresolved decisions | `sideroom-grill` | Diverges in Round 0 (`references/diverge.md`) when direction is open; converges directly when direction is chosen. Read project facts first; settled work proceeds without an interview. |
 | An unresolved choice about boundaries, data, contracts, failure, or operations | `sideroom-architecture` | Can apply with clear feature requirements. Reversibility alone does not exclude it. Routine reuse of established contracts does. |
-| Improve an existing codebase, redesign modules, or prepare for long-term growth | `sideroom-codebase-design` | Survey and design together, or focus directly on a chosen module. Text reports only. Review does not authorize implementation; known growth needs guide changes. |
+| Design or deepen a module interface, hide complexity, or compare designs | `sideroom-codebase-design` | Focused module design (`references/deepening.md`, `references/design-it-twice.md`). |
+| Explicit full-codebase architecture review and growth audit | `sideroom-improve-architecture` | Marked `disable-model-invocation: true`; invoked explicitly via `/skill:sideroom-improve-architecture` (`references/growth.md`). Text reports only; review does not authorize implementation. |
+| Structured review of a diff, PR, branch, or changed files | `sideroom-review` | Evidence-backed findings ordered by severity; separates blocking issues from non-blocking suggestions. |
+| Failing test, bug, error, or unexpected behavior | `sideroom-debug` | Root-cause investigation before any fix; verify hypotheses with observed evidence. |
+| Designing or strengthening a test suite | `sideroom-test-design` | Behavior-focused tests, boundary conditions, failure paths, and regression coverage without mirroring implementation. |
 | Ambiguous business terms, names, statuses, or relationships | `sideroom-domain-modeling` | A few terms, including conflicts found during implementation. Mechanical symbol renames need no modeling. |
 | Derive or complete domain vocabulary across existing business code | `sideroom-domain-scaffold` | Code-first glossary work. Generic README or API documentation does not automatically need it. |
 | Write, revise, review, or split user stories and acceptance criteria | `sideroom-user-stories` | Produces text using project conventions. Open feature plans go through grill; drafting does not authorize publication, metadata changes, or implementation. |
-| Any `write` or `edit` | `sideroom-guidelines` | Load the complete skill and matching language guide with `sideroom_guidelines` (`path` is the target file) or full packaged `read` calls. Reuse in the same run; reload after compaction or a new run. Unsupported languages need only the general skill. Read-only investigation needs neither. |
-| Substantial explanations, reports, implementation summaries, user-facing documentation, or text written inside a Sideroom tool | `sideroom-persona` | Load the complete guide through the tool or `read` before that text, including questions, options, recommendations, and task wording. Reuse it while in context. Only a brief acknowledgment may use the always-on reminder. |
-| Enable, review, or troubleshoot precise browser source locations | `sideroom-visual-setup` | Reuses the setup tool; checks project choice and runtime paths, including Docker. Ordinary UI edits do not require setup. |
+| Any `write` or `edit` | `sideroom-guidelines` | Marked `disable-model-invocation: true`; loaded via `sideroom_guidelines` (`path`, `paths`, optional `force`) or full packaged `read` calls. Includes compact per-language delta guides and optional read-only `.pi/sideroom/` overlays in trusted projects. |
+| Substantial explanations, reports, implementation summaries, user-facing documentation, or text written inside a Sideroom tool | `sideroom-persona` | Load the complete guide through `sideroom_persona` or `read` before that text, including questions, options, recommendations, and task wording. Reuse it while in context. |
+| Enable, review, or troubleshoot precise browser source locations | `sideroom-visual-setup` | Reuses `sideroom_visual_setup`; checks project choice and runtime paths, including Docker. Ordinary UI edits do not require setup. |
 
 Skills can compose: grill may load architecture for a decision and domain
 modeling for vocabulary; guidelines governs resulting edits and persona
 governs wording. Loading a skill does not mean asking questions already
 answered by the user or repository.
 
-`sideroom-codebase-design` combines Matt Pocock's codebase survey and module
-design disciplines with a Sideroom growth assessment. It distinguishes feature,
-team, and workload growth, then prioritizes evidenced improvements and staged
-migrations. It loads `sideroom-architecture` only for consequential choices
-still unresolved, and `sideroom-grill` only for open product behavior. It
-produces no diagrams or HTML reports, and needs no automatic subagents.
-The [skill](../skills/sideroom-codebase-design/SKILL.md) contains the workflow;
-its [growth reference](../skills/sideroom-codebase-design/references/growth.md)
-contains the conditional assessment. Its upstream MIT notice ships beside it.
+`sideroom-codebase-design` owns module deepening (`references/deepening.md`) and
+comparing competing designs (`references/design-it-twice.md`), inspired by
+John Ousterhout's *A Philosophy of Software Design* and Matt Pocock's
+module-deepening discipline. Whole-codebase architecture reviews and growth
+assessments live in `sideroom-improve-architecture`
+([skill](../skills/sideroom-improve-architecture/SKILL.md) and
+[growth reference](../skills/sideroom-improve-architecture/references/growth.md)),
+which is marked `disable-model-invocation: true` so it runs only when explicitly
+requested via `/skill:sideroom-improve-architecture`. Both produce text reports
+only and never authorize implementation on their own.
 
 The [user stories skill](../skills/sideroom-user-stories/SKILL.md) owns story
 wording, scope, acceptance criteria, and readiness review. It uses conditional
@@ -91,7 +96,10 @@ prove improved selection or prose quality.
 | “Refactoriza este módulo para simplificar sus callers sin cambiar el contrato.” | Codebase design focused on the module, its callers and tests; implement within the authorized scope without a whole-repo scan or a forced interview. |
 | “Prepara este servicio para escalar, aunque no tenemos métricas todavía.” | Codebase design: identify code-level risks, label missing capacity evidence, and propose measurements before infrastructure changes. |
 
-The automated catalog test uses Pi's real loader to verify visibility, valid
-frontmatter, and automatic invocation for all nine packaged skills. The persona
-tool test checks that its result contains the entire packaged guide. These
-checks protect discovery and loading, not a model's adherence to the voice.
+The automated catalog test and `npm run check:skills` use Pi's real loader to
+verify visibility, valid frontmatter, compact language-guide size (`<= 140`
+lines), and invocation settings across all 13 packaged skills (11 automatically
+discoverable plus `sideroom-guidelines` and `sideroom-improve-architecture`
+with `disable-model-invocation: true`). The persona tool test checks that its
+result contains the entire packaged guide. These checks protect discovery and
+loading, not a model's adherence to the voice.

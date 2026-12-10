@@ -3,6 +3,7 @@ import {
   type ExtensionContext,
   isBashToolResult,
   isEditToolResult,
+  isPowerShellToolResult,
   isToolCallEventType,
   isWriteToolResult,
 } from '@earendil-works/pi-coding-agent';
@@ -103,7 +104,10 @@ export function registerDoneGuard({
       mutationPaths.set(event.toolCallId, event.input.path);
       return undefined;
     }
-    if (!isToolCallEventType('bash', event)) {
+    if (
+      !isToolCallEventType('bash', event) &&
+      !isToolCallEventType('powershell', event)
+    ) {
       return undefined;
     }
     const resolved = resolveCommand(ctx);
@@ -123,9 +127,8 @@ export function registerDoneGuard({
     if (isWriteToolResult(event) || isEditToolResult(event)) {
       const recordedPath = mutationPaths.get(event.toolCallId);
       mutationPaths.delete(event.toolCallId);
-      const inputPath = typeof event.input?.path === 'string'
-        ? event.input.path
-        : undefined;
+      const inputPath =
+        typeof event.input?.path === 'string' ? event.input.path : undefined;
       const path = recordedPath ?? inputPath;
       if (event.isError) {
         return;
@@ -137,7 +140,7 @@ export function registerDoneGuard({
       }
       return;
     }
-    if (!isBashToolResult(event)) {
+    if (!isBashToolResult(event) && !isPowerShellToolResult(event)) {
       return;
     }
     const started = startedChecks.get(event.toolCallId);

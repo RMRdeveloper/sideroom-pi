@@ -5,14 +5,28 @@ import {
   isToolCallEventType,
   isWriteToolResult,
 } from '@earendil-works/pi-coding-agent';
-import { resolveFileToolPath } from '../shared/file-path.ts';
-import { isMissingFile } from '../shared/read-file.ts';
 import {
   CHECK_OUTCOME,
   type CheckStatus,
   readCheckStatus,
 } from '../shared/check-status.ts';
-import { isReviewNote, REVIEW_NOTE_EVENT } from '../shared/review-note.ts';
+import {
+  DEFAULT_SIDEROOM_SETTINGS,
+  type SideroomSettings,
+} from '../shared/config.ts';
+import { resolveFileToolPath } from '../shared/file-path.ts';
+import { isMissingFile } from '../shared/read-file.ts';
+import {
+  hasPendingJevNotes,
+  isReviewNote,
+  pullJevNotes,
+  REVIEW_NOTE_EVENT,
+} from '../shared/review-note.ts';
+import {
+  type OpenRuleNotes,
+  readRulesStatus,
+  type RulesStatus,
+} from '../shared/rules-status.ts';
 import {
   registerSettleGuard,
   SETTLE_PRIORITY,
@@ -33,56 +47,89 @@ export const REVIEW_NOTES_STEER =
 
 export interface ReviewState {
   mutated: boolean;
+  mutatedSinceReview: boolean;
   steeredThisTurn: boolean;
   notesSteeredThisTurn: boolean;
+  reviewPasses: number;
+  readonly changedFiles: Set<string>;
   notes: string[];
+}
+
+export interface ReviewGuardOptions {
+  readonly loadSettings?: () => SideroomSettings;
 }
 
 export function createReviewState(): ReviewState {
   return {
     mutated: false,
+    mutatedSinceReview: false,
     steeredThisTurn: false,
     notesSteeredThisTurn: false,
+    reviewPasses: 0,
+    changedFiles: new Set(),
     notes: [],
   };
 }
 
 export function resetReviewTurn(state: ReviewState): void {
   state.mutated = false;
+  state.mutatedSinceReview = false;
   state.steeredThisTurn = false;
   state.notesSteeredThisTurn = false;
+  state.reviewPasses = 0;
+  state.changedFiles.clear();
   state.notes = [];
 }
 
-export function shouldReview(state: ReviewState): boolean {
-  return (state.mutated || state.notes.length > 0) && !state.steeredThisTurn;
+export function shouldReview(
+  state: ReviewState,
+  maxPasses: number = DEFAULT_SIDEROOM_SETTINGS.review.maxPasses,
+): boolean {
+  if (!state.steeredThisTurn) {
+    return state.mutated || state.notes.length > 0;
+  }
+  return state.mutatedSinceReview && state.reviewPasses < maxPasses;
 }
 
-export function pendingReviewSteer(state: ReviewState): string | undefined {
-  if (shouldReview(state)) {
+export function pendingReviewSteer(
+  state: ReviewState,
+  maxPasses: number = DEFAULT_SIDEROOM_SETTINGS.review.maxPasses,
+  extraNotes: readonly string[] = [],
+): string | undefined {
+  const allNotes = [...state.notes, ...extraNotes];
+  const hasNotes = allNotes.length > 0;
+
+  if (!state.steeredThisTurn && (state.mutated || hasNotes)) {
     return withNotes(
       state.mutated ? REVIEW_STEER : WORKFLOW_REVIEW_STEER,
-      state.notes,
+      allNotes,
     );
   }
-  if (
-    state.steeredThisTurn &&
-    !state.notesSteeredThisTurn &&
-    state.notes.length > 0
-  ) {
+  if (state.mutatedSinceReview && state.reviewPasses < maxPasses) {
+    return withNotes(REVIEW_STEER, allNotes);
+  }
+  if (state.steeredThisTurn && !state.notesSteeredThisTurn && hasNotes) {
     return withNotes(
       state.mutated ? REVIEW_NOTES_STEER : WORKFLOW_REVIEW_STEER,
-      state.notes,
+      allNotes,
     );
   }
   return undefined;
 }
 
-export function markReviewSteered(state: ReviewState): void {
-  if (state.steeredThisTurn) {
+export function markReviewSteered(
+  state: ReviewState,
+  { countPass = true }: { readonly countPass?: boolean } = {},
+): void {
+  if (state.steeredThisTurn && !state.mutatedSinceReview) {
     state.notesSteeredThisTurn = true;
   }
+  if (countPass) {
+    state.reviewPasses += 1;
+  }
   state.steeredThisTurn = true;
+  state.mutatedSinceReview = false;
+  state.changedFiles.clear();
   state.notes = [];
 }
 
@@ -90,7 +137,11 @@ function withNotes(lead: string, notes: readonly string[]): string {
   return [lead, ...notes].join('\n\n');
 }
 
-function sameAsExistingFile(cwd: string, path: string, content: string): boolean {
+function sameAsExistingFile(
+  cwd: string,
+  path: string,
+  content: string,
+): boolean {
   const absolute = resolveFileToolPath(cwd, path);
   if (absolute === undefined) {
     return false;
@@ -108,7 +159,11 @@ function sameAsExistingFile(cwd: string, path: string, content: string): boolean
 export function registerReviewGuard(
   pi: ExtensionAPI,
   state: ReviewState,
+  options: ReviewGuardOptions = {},
 ): void {
+  const readSettings =
+    options.loadSettings ?? (() => DEFAULT_SIDEROOM_SETTINGS);
+
   pi.on('input', (event) => {
     if (!startsUserTurn(event)) {
       return;
@@ -117,20 +172,30 @@ export function registerReviewGuard(
   });
 
   const identicalWrites = new Set<string>();
+  const mutationPaths = new Map<string, string>();
 
   pi.on('tool_call', (event, ctx) => {
-    if (
-      ctx === undefined ||
-      !isToolCallEventType('write', event) ||
-      !sameAsExistingFile(ctx.cwd, event.input.path, event.input.content)
-    ) {
+    if (isToolCallEventType('edit', event)) {
+      mutationPaths.set(event.toolCallId, event.input.path);
       return;
     }
-    identicalWrites.add(event.toolCallId);
+    if (!isToolCallEventType('write', event)) {
+      return;
+    }
+    mutationPaths.set(event.toolCallId, event.input.path);
+    if (
+      ctx !== undefined &&
+      sameAsExistingFile(ctx.cwd, event.input.path, event.input.content)
+    ) {
+      identicalWrites.add(event.toolCallId);
+    }
   });
 
   pi.on('tool_result', (event) => {
+    const recordedPath = mutationPaths.get(event.toolCallId);
+    mutationPaths.delete(event.toolCallId);
     if (event.isError) {
+      identicalWrites.delete(event.toolCallId);
       return;
     }
     if (!isEditToolResult(event) && !isWriteToolResult(event)) {
@@ -140,6 +205,13 @@ export function registerReviewGuard(
       return;
     }
     state.mutated = true;
+    state.mutatedSinceReview = true;
+    const inputPath =
+      typeof event.input?.path === 'string' ? event.input.path : undefined;
+    const targetPath = recordedPath ?? inputPath;
+    if (targetPath !== undefined && targetPath.trim().length > 0) {
+      state.changedFiles.add(targetPath);
+    }
   });
 
   pi.events.on(REVIEW_NOTE_EVENT, (payload) => {
@@ -150,18 +222,64 @@ export function registerReviewGuard(
 
   registerSettleGuard(pi, {
     priority: SETTLE_PRIORITY.review,
-    pending: () => pendingReviewSteer(state) !== undefined,
+    pending: () => {
+      const settings = readSettings();
+      const extraNotes = hasPendingJevNotes(pi) ? ['pending'] : [];
+      return (
+        pendingReviewSteer(state, settings.review.maxPasses, extraNotes) !==
+        undefined
+      );
+    },
     handle: (event, ctx) => {
-      const steer = pendingReviewSteer(state);
+      const settings = readSettings();
+      const jevBatch = pullJevNotes(pi);
+      const jevNotes =
+        jevBatch?.text !== undefined && jevBatch.text.length > 0
+          ? [jevBatch.text]
+          : [];
+      const steer = pendingReviewSteer(
+        state,
+        settings.review.maxPasses,
+        jevNotes,
+      );
       if (steer === undefined) {
         return;
       }
-      markReviewSteered(state);
+      const isCodeReview = !state.steeredThisTurn
+        ? state.mutated
+        : state.mutatedSinceReview;
+      const changedFiles = [...state.changedFiles];
       const check = readCheckStatus(pi, ctx);
+      const rulesStatus = readRulesStatus(pi);
+      const hasRulesIssues =
+        (rulesStatus?.degradedRules.length ?? 0) > 0 ||
+        (rulesStatus?.openNotes.length ?? 0) > 0;
+      const hasAnyNotes = state.notes.length > 0 || jevNotes.length > 0;
+
+      markReviewSteered(state, { countPass: isCodeReview });
+
+      if (
+        settings.review.skipWhenVerified &&
+        isCodeReview &&
+        check?.green === true &&
+        check.command !== undefined &&
+        !hasAnyNotes &&
+        !hasRulesIssues
+      ) {
+        return;
+      }
+
+      jevBatch?.confirmDelivered();
+      const details = isCodeReview
+        ? formatReviewDetails({
+          files: changedFiles,
+          rulesStatus,
+        })
+        : '';
       return withHiddenSteer({
         event,
         customType: REVIEW_STEER_TYPE,
-        content: steer + formatCheckNote(check),
+        content: `${steer}${details}${formatCheckNote(check)}`,
       });
     },
   });
@@ -171,8 +289,55 @@ export function formatCheckNote(check: CheckStatus | undefined): string {
   if (check?.green === true && check.command !== undefined) {
     return `\n\nThe detected project check \`${check.command}\` passed after the latest successful file mutation in this user turn. Reuse that result if this review changes no files; rerun it after any further mutation.`;
   }
+  if (check?.outcome === CHECK_OUTCOME.failed && check.command !== undefined) {
+    return `\n\nLast check failed: \`${check.command}\`. Fix the failure and rerun it before finishing.`;
+  }
   if (check?.outcome === CHECK_OUTCOME.unknown) {
     return '\n\nThe project check could not be detected, so this review has no pass to reuse. Run the project check yourself if you can tell which command it is.';
   }
   return '';
+}
+
+function formatReviewDetails({
+  files,
+  rulesStatus,
+}: {
+  readonly files: readonly string[];
+  readonly rulesStatus: RulesStatus | undefined;
+}): string {
+  return `${formatFilesBlock(files)}${formatOpenNotesBlock(rulesStatus?.openNotes)}${formatDegradedBlock(rulesStatus?.degradedRules)}`;
+}
+
+function formatFilesBlock(files: readonly string[]): string {
+  if (files.length === 0) {
+    return '';
+  }
+  const unique = [...new Set(files)].sort();
+  return `\n\nChanged files this turn: ${unique.map((file) => `\`${file}\``).join(', ')}.`;
+}
+
+function formatOpenNotesBlock(
+  openNotes: readonly OpenRuleNotes[] | undefined,
+): string {
+  if (openNotes === undefined || openNotes.length === 0) {
+    return '';
+  }
+  const lines = [...openNotes]
+    .sort((left, right) =>
+      left.target < right.target ? -1 : left.target > right.target ? 1 : 0,
+    )
+    .map(
+      (entry) =>
+        `- \`${entry.target}\`: ${[...new Set(entry.rules)].join(', ')}`,
+    );
+  return `\n\nUnresolved mechanical notes this turn (verify or fix):\n${lines.join('\n')}`;
+}
+
+function formatDegradedBlock(
+  degradedRules: readonly string[] | undefined,
+): string {
+  if (degradedRules === undefined || degradedRules.length === 0) {
+    return '';
+  }
+  return `\n\nRules degraded by circuit breaker this turn (re-check manually): ${degradedRules.join(', ')}.`;
 }

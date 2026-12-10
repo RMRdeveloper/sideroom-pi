@@ -1,5 +1,7 @@
 import type { RuleId, RuleSeverity } from './catalog.ts';
 
+const MAX_LCS_CELLS = 250_000;
+
 export interface AddedLine {
   readonly line: number;
   readonly text: string;
@@ -16,22 +18,49 @@ export function addedLines(
   previous: string | undefined,
   next: string,
 ): AddedLine[] {
-  const nextLines = next.split('\n');
+  const nextLines = splitLines(next);
   if (previous === undefined) {
     return nonBlankLines(nextLines);
   }
 
-  const previousLines = previous.split('\n');
-  const insertedIndices = insertedLineIndices(previousLines, nextLines);
-  const availableAdditions = additionCounts(previousLines, nextLines);
-  const added: AddedLine[] = [];
-  const orderedIndices = [...insertedIndices].sort(
-    (left, right) => left - right,
-  );
+  const previousLines = splitLines(previous);
+  const previousKeys = previousLines.map((line) => line.trim());
+  const nextKeys = nextLines.map((line) => line.trim());
 
-  for (const index of orderedIndices) {
+  let prefix = 0;
+  const maxPrefix = Math.min(previousKeys.length, nextKeys.length);
+  while (prefix < maxPrefix && previousKeys[prefix] === nextKeys[prefix]) {
+    prefix += 1;
+  }
+
+  let previousEnd = previousKeys.length - 1;
+  let nextEnd = nextKeys.length - 1;
+  while (
+    previousEnd >= prefix &&
+    nextEnd >= prefix &&
+    previousKeys[previousEnd] === nextKeys[nextEnd]
+  ) {
+    previousEnd -= 1;
+    nextEnd -= 1;
+  }
+
+  const previousMid = previousKeys.slice(prefix, previousEnd + 1);
+  const nextMid = nextKeys.slice(prefix, nextEnd + 1);
+  const matchedMid =
+    previousMid.length * nextMid.length <= MAX_LCS_CELLS
+      ? lcsMatchedNextIndices(previousMid, nextMid)
+      : multisetMatchedNextIndices(previousMid, nextMid);
+
+  const availableAdditions = additionCounts(previousMid, nextMid);
+  const added: AddedLine[] = [];
+
+  for (let offset = 0; offset < nextMid.length; offset += 1) {
+    if (matchedMid.has(offset)) {
+      continue;
+    }
+    const index = prefix + offset;
     const text = nextLines[index] ?? '';
-    const key = text.trim();
+    const key = nextKeys[index] ?? '';
     if (key.length === 0) {
       continue;
     }
@@ -44,6 +73,10 @@ export function addedLines(
   }
 
   return added;
+}
+
+function splitLines(text: string): string[] {
+  return text.split(/\r?\n/);
 }
 
 function nonBlankLines(lines: readonly string[]): AddedLine[] {
@@ -59,124 +92,74 @@ function nonBlankLines(lines: readonly string[]): AddedLine[] {
   return added;
 }
 
-function insertedLineIndices(
-  previousLines: readonly string[],
-  nextLines: readonly string[],
-): number[] {
-  const previousKeys = previousLines.map((line) => line.trim());
-  const nextKeys = nextLines.map((line) => line.trim());
-  const trace: Map<number, number>[] = [];
-  const frontier = new Map<number, number>([[1, 0]]);
-  const maximumDistance = previousLines.length + nextLines.length;
-
-  for (let distance = 0; distance <= maximumDistance; distance += 1) {
-    for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
-      const down = frontier.get(diagonal + 1) ?? Number.NEGATIVE_INFINITY;
-      const right =
-        (frontier.get(diagonal - 1) ?? Number.NEGATIVE_INFINITY) + 1;
-      let previousIndex: number;
-      const shouldMoveDown =
-        diagonal === -distance || (diagonal !== distance && down > right);
-      if (shouldMoveDown) {
-        previousIndex = down;
-      } else {
-        previousIndex = right;
-      }
-      const hasFiniteIndex = Number.isFinite(previousIndex);
-      if (!hasFiniteIndex) {
-        previousIndex = 0;
-      }
-
-      let nextIndex = previousIndex - diagonal;
-      while (
-        previousIndex < previousKeys.length &&
-        nextIndex < nextKeys.length &&
-        previousKeys[previousIndex] === nextKeys[nextIndex]
-      ) {
-        previousIndex += 1;
-        nextIndex += 1;
-      }
-      frontier.set(diagonal, previousIndex);
-
-      if (
-        previousIndex >= previousKeys.length &&
-        nextIndex >= nextKeys.length
-      ) {
-        trace.push(new Map(frontier));
-        return backtrackInsertedIndices(
-          trace,
-          distance,
-          previousKeys,
-          nextKeys,
-        );
-      }
-    }
-    trace.push(new Map(frontier));
-  }
-
-  throw new Error('Failed to compute the line diff.');
-}
-
-function backtrackInsertedIndices(
-  trace: readonly Map<number, number>[],
-  distance: number,
+function lcsMatchedNextIndices(
   previousKeys: readonly string[],
   nextKeys: readonly string[],
-): number[] {
-  let previousIndex = previousKeys.length;
-  let nextIndex = nextKeys.length;
-  const insertedIndices: number[] = [];
+): Set<number> {
+  const rows = previousKeys.length;
+  const cols = nextKeys.length;
+  const width = cols + 1;
+  const table = new Uint32Array((rows + 1) * width);
 
-  for (
-    let currentDistance = distance;
-    currentDistance > 0;
-    currentDistance -= 1
-  ) {
-    const previousFrontier = trace[currentDistance - 1];
-    if (previousFrontier === undefined) {
-      throw new Error('Line diff trace is incomplete.');
-    }
-
-    const diagonal = previousIndex - nextIndex;
-    const down = previousFrontier.get(diagonal + 1) ?? Number.NEGATIVE_INFINITY;
-    const right =
-      (previousFrontier.get(diagonal - 1) ?? Number.NEGATIVE_INFINITY) + 1;
-    const shouldMoveDown =
-      diagonal === -currentDistance ||
-      (diagonal !== currentDistance && down > right);
-    const previousDiagonal = shouldMoveDown ? diagonal + 1 : diagonal - 1;
-    const previousOldIndex = previousFrontier.get(previousDiagonal);
-    if (previousOldIndex === undefined) {
-      throw new Error('Line diff trace has an invalid diagonal.');
-    }
-    const previousNextIndex = previousOldIndex - previousDiagonal;
-
-    while (
-      previousIndex > previousOldIndex &&
-      nextIndex > previousNextIndex &&
-      previousKeys[previousIndex - 1] === nextKeys[nextIndex - 1]
-    ) {
-      previousIndex -= 1;
-      nextIndex -= 1;
-    }
-
-    if (previousIndex === previousOldIndex) {
-      nextIndex -= 1;
-      insertedIndices.push(nextIndex);
-    } else {
-      previousIndex -= 1;
+  for (let row = rows - 1; row >= 0; row -= 1) {
+    for (let col = cols - 1; col >= 0; col -= 1) {
+      const cell = row * width + col;
+      if (previousKeys[row] === nextKeys[col]) {
+        table[cell] = (table[(row + 1) * width + (col + 1)] ?? 0) + 1;
+      } else {
+        const down = table[(row + 1) * width + col] ?? 0;
+        const right = table[row * width + (col + 1)] ?? 0;
+        table[cell] = down >= right ? down : right;
+      }
     }
   }
 
-  return insertedIndices;
+  const matched = new Set<number>();
+  let row = 0;
+  let col = 0;
+  while (row < rows && col < cols) {
+    if (previousKeys[row] === nextKeys[col]) {
+      matched.add(col);
+      row += 1;
+      col += 1;
+    } else if (
+      (table[(row + 1) * width + col] ?? 0) >=
+      (table[row * width + (col + 1)] ?? 0)
+    ) {
+      row += 1;
+    } else {
+      col += 1;
+    }
+  }
+  return matched;
+}
+
+function multisetMatchedNextIndices(
+  previousKeys: readonly string[],
+  nextKeys: readonly string[],
+): Set<number> {
+  const counts = new Map<string, number>();
+  for (const key of previousKeys) {
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const matched = new Set<number>();
+  for (let index = 0; index < nextKeys.length; index += 1) {
+    const key = nextKeys[index] ?? '';
+    const remaining = counts.get(key) ?? 0;
+    if (remaining > 0) {
+      counts.set(key, remaining - 1);
+      matched.add(index);
+    }
+  }
+  return matched;
 }
 
 function additionCounts(
-  previousLines: readonly string[],
-  nextLines: readonly string[],
+  previousKeys: readonly string[],
+  nextKeys: readonly string[],
 ): Map<string, number> {
-  const previousCounts = countLineKeys(previousLines);
-  const nextCounts = countLineKeys(nextLines);
+  const previousCounts = countLineKeys(previousKeys);
+  const nextCounts = countLineKeys(nextKeys);
   const additions = new Map<string, number>();
 
   for (const [key, nextCount] of nextCounts) {
@@ -186,10 +169,9 @@ function additionCounts(
   return additions;
 }
 
-function countLineKeys(lines: readonly string[]): Map<string, number> {
+function countLineKeys(keys: readonly string[]): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const line of lines) {
-    const key = line.trim();
+  for (const key of keys) {
     if (key.length === 0) {
       continue;
     }

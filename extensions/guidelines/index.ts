@@ -1,8 +1,17 @@
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import {
+  type ExtensionAPI,
+  getAgentDir,
+} from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import {
+  loadSideroomSettings,
+  sideroomConfigPath,
+  type SideroomSettings,
+} from '../shared/config.ts';
 import { GUIDELINE_SKILL_PATH, GUIDELINES_TOOL_NAME } from './catalog.ts';
 import { executeGuidelines } from './execute.ts';
 import {
+  advanceGuidelineTurn,
   createGuidelineReadState,
   registerGuidelineGuard,
   resetGuidelineReadState,
@@ -14,7 +23,17 @@ import {
   resetReviewTurn,
 } from './review.ts';
 
-export default function registerGuidelines(pi: ExtensionAPI): void {
+export interface GuidelinesExtensionOptions {
+  readonly loadSettings?: () => SideroomSettings;
+}
+
+export default function registerGuidelines(
+  pi: ExtensionAPI,
+  options: GuidelinesExtensionOptions = {},
+): void {
+  const configPath = sideroomConfigPath(getAgentDir());
+  const readSettings =
+    options.loadSettings ?? (() => loadSideroomSettings(configPath));
   const readState = createGuidelineReadState();
   registerGuidelineGuard(pi, readState);
 
@@ -22,23 +41,46 @@ export default function registerGuidelines(pi: ExtensionAPI): void {
     name: GUIDELINES_TOOL_NAME,
     label: 'Sideroom Guidelines',
     description:
-      'Before write or edit, load the complete Sideroom coding skill and the language guide for the target path. Unsupported languages load only the general skill. Call directly, not from another tool. Reuse loaded guides in this agent run; reload after compaction or a new run. Full reads of the packaged documents through read remain supported.',
+      'Before write or edit, load the complete Sideroom coding skill and the language guide for the target path (or multiple paths in one call). Unsupported languages load only the general skill. Call directly, not from another tool. Reuse loaded guides in this agent run; reload after compaction or a new run. Full reads of the packaged documents through read remain supported.',
     parameters: Type.Object({
-      path: Type.String({
-        minLength: 1,
-        description:
-          'Path of the file you will change; the file need not exist.',
-      }),
+      path: Type.Optional(
+        Type.String({
+          minLength: 1,
+          description:
+            'Path of the file you will change; the file need not exist.',
+        }),
+      ),
+      paths: Type.Optional(
+        Type.Array(Type.String({ minLength: 1 }), {
+          description:
+            'Optional list of target file paths to load multiple language guides in one call.',
+        }),
+      ),
+      force: Type.Optional(
+        Type.Boolean({
+          description:
+            'Optional flag to reload the complete contract and language guides even if already active.',
+        }),
+      ),
     }),
     exposure: 'model-only',
     executionMode: 'sequential',
-    async execute(toolCallId, { path }, signal) {
+    async execute(toolCallId, params, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
       const loadedPaths = new Set(readState.languageGuidesRead);
       if (readState.skillRead) {
         loadedPaths.add(GUIDELINE_SKILL_PATH);
       }
-      const loaded = executeGuidelines(path, { loadedPaths });
+      const targets = collectTargets(params.path, params.paths);
+      const loaded = executeGuidelines(targets, {
+        loadedPaths,
+        force: params.force === true,
+        cwd: ctx?.cwd,
+        trustedProject:
+          typeof ctx?.isProjectTrusted === 'function'
+            ? ctx.isProjectTrusted()
+            : false,
+      });
       signal?.throwIfAborted();
 
       readState.pendingLoads.set(toolCallId, {
@@ -50,14 +92,15 @@ export default function registerGuidelines(pi: ExtensionAPI): void {
   });
 
   const reviewState = createReviewState();
-  registerReviewGuard(pi, reviewState);
+  registerReviewGuard(pi, reviewState, { loadSettings: readSettings });
   pi.on('session_start', () => {
     resetGuidelineReadState(readState);
     resetReviewTurn(reviewState);
   });
 
   pi.on('before_agent_start', (event) => {
-    resetGuidelineReadState(readState);
+    const settings = readSettings();
+    advanceGuidelineTurn(readState, settings.guidelines.ttlTurns);
     const systemPrompt = appendGuidelinesReminder(event.systemPrompt);
     if (systemPrompt === event.systemPrompt) {
       return;
@@ -68,4 +111,22 @@ export default function registerGuidelines(pi: ExtensionAPI): void {
   pi.on('session_compact', () => {
     resetGuidelineReadState(readState);
   });
+}
+
+function collectTargets(
+  path: string | undefined,
+  paths: readonly string[] | undefined,
+): string[] {
+  const collected: string[] = [];
+  if (typeof path === 'string' && path.trim().length > 0) {
+    collected.push(path.trim());
+  }
+  if (Array.isArray(paths)) {
+    for (const entry of paths) {
+      if (typeof entry === 'string' && entry.trim().length > 0) {
+        collected.push(entry.trim());
+      }
+    }
+  }
+  return collected;
 }

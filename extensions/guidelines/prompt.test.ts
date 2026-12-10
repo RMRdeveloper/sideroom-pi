@@ -12,6 +12,8 @@ import {
   LANGUAGE_GUIDE_FILES,
 } from './prompt.ts';
 
+const MAX_COMPACT_GUIDE_LINES = 140;
+
 test('appends the reminder once and keeps an existing prompt', () => {
   const once = appendGuidelinesReminder('base prompt');
   assert.equal(once, `base prompt\n\n${GUIDELINES_REMINDER}`);
@@ -45,7 +47,7 @@ test('appends the reminder once and keeps an existing prompt', () => {
   assert.equal(GUIDELINES_REMINDER.length - packagedPathLength <= 700, true);
 });
 
-test('ships one complete guide per supported language', async () => {
+test('ships one compact guide per supported language', async () => {
   const skillDir = join(
     dirname(fileURLToPath(import.meta.url)),
     '../../skills/sideroom-guidelines/references/languages',
@@ -54,7 +56,7 @@ test('ships one complete guide per supported language', async () => {
   assert.deepEqual([...files].sort(), [...LANGUAGE_GUIDE_FILES]);
 });
 
-test('keeps every language guide in structural parity with the canonical seed', () => {
+test('keeps the 20 canonical rules in SKILL.md and compact deltas in each language guide', () => {
   const rootDir = join(dirname(fileURLToPath(import.meta.url)), '../..');
   const skill = readFileSync(
     join(rootDir, 'skills/sideroom-guidelines/SKILL.md'),
@@ -62,18 +64,18 @@ test('keeps every language guide in structural parity with the canonical seed', 
   );
   assertFitsSingleRead(skill, 'SKILL.md');
 
+  for (let number = 1; number <= 20; number += 1) {
+    assert.match(skill, new RegExp(`^${number}\\.\\s+\\*\\*`, 'm'));
+  }
+  assert.match(skill, /20\. \*\*Decomposition by intent:\*\*/);
+  assert.match(skill, /even with one caller/);
+
   const template = readFileSync(
     join(rootDir, 'assets/artifacts/GUIDELINES_TEMPLATE.md'),
     'utf8',
   );
-  const canonicalRules = extractRules(template);
-  const canonicalIndex = extractIndex(template);
-
-  assert.equal(canonicalRules.length, 20);
-  assert.equal(canonicalIndex.length, 20);
-  assertDecompositionByIntent(template, 'canonical seed');
-  assert.match(skill, /Decomposition by intent \(rule 20\)/);
-  assert.match(skill, /even with one caller/);
+  assert.equal(extractRules(template).length, 20);
+  assert.equal(extractIndex(template).length, 20);
   assert.match(template, /^# Coding Guidelines$/m);
   assert.match(template, /RULE: Every `if`\/`else` body uses braces/);
 
@@ -82,51 +84,15 @@ test('keeps every language guide in structural parity with the canonical seed', 
       join(rootDir, 'skills/sideroom-guidelines/references/languages', file),
       'utf8',
     );
-    assert.deepEqual(extractIndex(guide), canonicalIndex, file);
-    assert.deepEqual(extractRules(guide), canonicalRules, file);
-    assert.equal((guide.match(/^RULE:/gm) ?? []).length, 20, file);
-    assert.equal((guide.match(/^WHY:/gm) ?? []).length, 2, file);
-    assertDecompositionByIntent(guide, file);
-    const canonicalGuide =
-      guide.split('\n## Language-specific conventions\n')[0] ?? guide;
-    assert.equal((canonicalGuide.match(/^```/gm) ?? []).length, 40, file);
-    assert.match(
-      guide,
-      /\*\*When in doubt:\*\* fail fast, keep it flat, keep it small\./,
+    assert.match(guide, /^## Language-specific idioms$/m, file);
+    assert.equal(
+      guide.split(/\r?\n/).length <= MAX_COMPACT_GUIDE_LINES,
+      true,
+      file,
     );
-    assert.match(guide, /\*\*Enforcement note:\*\*/);
     assertFitsSingleRead(guide, file);
   }
 });
-
-function assertDecompositionByIntent(text: string, label: string): void {
-  const section = text.split('### 20. Decomposition by intent\n')[1];
-  assert.ok(section, label);
-  assert.match(
-    text,
-    /^\| 20 \| \[Decomposition by intent\]\(#20-decomposition-by-intent\) \| structural \|$/m,
-    label,
-  );
-  assert.equal(
-    section.match(/^RULE: .+$/m)?.[0],
-    'RULE: Extract a block into a named function when it represents a coherent operation and its name and contract let the caller understand the flow without reading its implementation. Keep orchestration separate from implementation details. Do not split solely to reduce line count; keep tightly coupled steps together when separating them would introduce shared mutable state, excessive parameters, or require reading both functions to understand either.',
-    label,
-  );
-  assert.equal(
-    section.match(/^WHY: .+$/m)?.[0],
-    'WHY: Good decomposition reduces how much a reader must understand at once. Function length is a review signal; extraction must improve comprehension rather than merely move code elsewhere.',
-    label,
-  );
-  const example = section.match(/```[^\n]*\n([\s\S]*?)\n```/u)?.[1];
-  assert.ok(example, label);
-  const goodExample = example.split(/(?:\/\/|#) good\n/u)[1];
-  assert.ok(goodExample, label);
-  const helperName =
-    label === 'python.md' || label === 'rust.md'
-      ? 'calculate_packing_totals'
-      : 'calculatePackingTotals';
-  assert.equal(goodExample.split(`${helperName}(`).length - 1, 2, label);
-}
 
 function assertFitsSingleRead(text: string, label: string): void {
   assert.equal(text.split('\n').length < 2_000, true, label);

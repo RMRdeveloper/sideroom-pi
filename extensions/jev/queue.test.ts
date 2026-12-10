@@ -95,3 +95,30 @@ test('reset also cancels producers waiting for capacity', async () => {
   await blocked;
   await queue.drain();
 });
+
+test('drain stops waiting when the timeout elapses or the signal aborts', async () => {
+  const queue = new JevReviewQueue();
+  const gate = deferred();
+  const started = deferred();
+  queue.enqueue({
+    key: 'slow',
+    run: async () => {
+      started.release();
+      await gate.promise;
+    },
+  });
+  await started.promise;
+
+  const startedAt = Date.now();
+  await queue.drain(25);
+  assert.ok(Date.now() - startedAt < 500);
+
+  const controller = new AbortController();
+  const waiting = queue.drain(5_000, controller.signal);
+  controller.abort();
+  await waiting;
+
+  queue.cancel();
+  gate.release();
+  await queue.drain();
+});

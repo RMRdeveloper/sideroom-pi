@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { startsUserTurn } from '../shared/settle.ts';
 import {
   createRulesState,
   registerRulesGuard,
@@ -10,9 +11,13 @@ export default function registerRules(pi: ExtensionAPI): void {
   registerRulesGuard(pi, state);
 
   pi.on('input', (event) => {
-    if (event.source === 'interactive' || event.source === 'rpc') {
+    if (startsUserTurn(event)) {
       resetRulesState(state);
     }
+  });
+
+  pi.on('session_start', () => {
+    resetRulesState(state);
   });
 
   pi.on('session_compact', () => {

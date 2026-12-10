@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
   clearStoredKey,
   configPathFor,
+  keyFingerprint,
   readStoredKey,
   resolveApiKey,
   storeApiKey,
@@ -82,8 +90,40 @@ test('clearing removes the file and leaves the rest alone', () => {
     storeApiKey(configPath, 'stored-key');
     clearStoredKey(configPath);
     assert.equal(readStoredKey(configPath), undefined);
+    assert.equal(existsSync(configPath), false);
 
     clearStoredKey(configPath);
     assert.equal(readStoredKey(configPath), undefined);
   });
+});
+
+test('storing and clearing the key preserves other sideroom.json sections', () => {
+  withTempDirectory((directory) => {
+    const configPath = configPathFor(directory);
+    writeFileSync(
+      configPath,
+      JSON.stringify({ review: { maxPasses: 3 }, jev: { cutoff: 0.7 } }),
+    );
+    storeApiKey(configPath, 'stored-key');
+    assert.equal(readStoredKey(configPath), 'stored-key');
+    assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')), {
+      review: { maxPasses: 3 },
+      jev: { cutoff: 0.7 },
+      jevApiKey: 'stored-key',
+    });
+
+    clearStoredKey(configPath);
+    assert.equal(readStoredKey(configPath), undefined);
+    assert.equal(existsSync(configPath), true);
+    assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')), {
+      review: { maxPasses: 3 },
+      jev: { cutoff: 0.7 },
+    });
+  });
+});
+
+test('produces a deterministic non-secret key fingerprint', () => {
+  assert.equal(keyFingerprint('secret-a'), keyFingerprint('secret-a'));
+  assert.notEqual(keyFingerprint('secret-a'), keyFingerprint('secret-b'));
+  assert.equal(keyFingerprint('secret-a').includes('secret-a'), false);
 });

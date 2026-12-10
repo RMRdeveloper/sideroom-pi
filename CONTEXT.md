@@ -166,7 +166,7 @@ _Avoid: end of run, finish point, settle event._
 
 ## Review steer
 
-The `guidelines` steer appended at the settle boundary after a successful mutation, asking the agent to re-check every changed file against the loaded language guide and run the project checks. It fires at most once per turn, carries the turn's review notes, and gets one follow-up per turn for notes that arrive after it fired. It is separate from the non-triggering work-board reminder.
+The `guidelines` steer appended at the settle boundary after a successful mutation, asking the agent to re-check every changed file against the loaded language guide and run the project checks. It carries changed file paths, any failed check command, unresolved mechanical notes, degraded rules, and pulled Jev notes. It re-arms for bounded follow-up passes after corrective edits up to `review.maxPasses` (default 2), gets one follow-up per turn for late notes, and can optionally skip when checks are green and no open notes exist (`review.skipWhenVerified`). It is separate from the non-triggering work-board reminder.
 
 _Avoid: review reminder, quality gate message._
 
@@ -190,7 +190,7 @@ _Avoid: Jev error, violation, Jev warning._
 
 ## Review note
 
-The payload Jev emits on `pi.events` as `sideroom:review-note`, holding the text of one finding. The guidelines review collects the turn's review notes so Jev's judgment reaches the agent at the settle boundary rather than in the middle of the work.
+The advisory text Jev delivers to the guidelines review at the settle boundary — code findings are buffered per file, capped and sorted on the `sideroom:jev-notes-pull` channel (clearing stale notes on re-edit), while workflow findings travel on `sideroom:review-note`.
 
 _Avoid: Jev note, semantic warning, annotation._
 

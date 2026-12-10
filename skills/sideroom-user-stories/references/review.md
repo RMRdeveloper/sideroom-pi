@@ -15,6 +15,23 @@ that would resolve the issue.
 - One main need has clear boundaries. Split independent outcomes rather
   than mechanically separating implementation layers.
 
+## Vertical slicing
+
+When a story is too large for one deliverable slice, split by observable outcome — never
+into "frontend", "backend", and "database" stories:
+
+- **By workflow step:** deliver creating and viewing an item before editing or bulk
+  actions.
+- **By business rule:** ship the standard rule first, then add conditional exceptions
+  or approval tiers in a follow-up story.
+- **By actor or channel:** separate self-service customer behavior from admin override
+  behavior when each delivers standalone value.
+- **By input variant:** ship one verified format/provider first, then add secondary
+  formats once the contract is proven.
+
+Every split names the real prerequisite dependency (what blocks what) instead of hiding
+coupled work across parallel tickets.
+
 ## Scope and rules
 
 Scope states what can be done or seen and which state changes. Business

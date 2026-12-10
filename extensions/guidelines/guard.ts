@@ -1,11 +1,10 @@
 import { readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { isAbsolute, join, normalize, resolve } from 'node:path';
 import {
   type ExtensionAPI,
   isReadToolResult,
   isToolCallEventType,
 } from '@earendil-works/pi-coding-agent';
+import { resolveFileToolPath } from '../shared/file-path.ts';
 import {
   GUIDELINE_SKILL_PATH,
   GUIDELINES_TOOL_NAME,
@@ -32,7 +31,10 @@ interface PendingRead {
 
 export interface GuidelineReadState {
   skillRead: boolean;
+  turn: number;
+  skillReadAt: number | undefined;
   readonly languageGuidesRead: Set<string>;
+  readonly languageGuidesReadAt: Map<string, number>;
   readonly pendingLoads: Map<string, GuidelinesToolResult>;
   readonly pendingReads: Map<string, PendingRead>;
 }
@@ -40,7 +42,10 @@ export interface GuidelineReadState {
 export function createGuidelineReadState(): GuidelineReadState {
   return {
     skillRead: false,
+    turn: 0,
+    skillReadAt: undefined,
     languageGuidesRead: new Set(),
+    languageGuidesReadAt: new Map(),
     pendingLoads: new Map(),
     pendingReads: new Map(),
   };
@@ -48,16 +53,45 @@ export function createGuidelineReadState(): GuidelineReadState {
 
 export function resetGuidelineReadState(state: GuidelineReadState): void {
   state.skillRead = false;
+  state.skillReadAt = undefined;
   state.languageGuidesRead.clear();
+  state.languageGuidesReadAt.clear();
   state.pendingLoads.clear();
   state.pendingReads.clear();
+}
+
+export function advanceGuidelineTurn(
+  state: GuidelineReadState,
+  ttlTurns = 1,
+): void {
+  state.turn += 1;
+  state.pendingLoads.clear();
+  state.pendingReads.clear();
+  if (ttlTurns <= 1) {
+    resetGuidelineReadState(state);
+    return;
+  }
+  if (
+    state.skillRead &&
+    (state.skillReadAt === undefined ||
+      state.turn - state.skillReadAt >= ttlTurns)
+  ) {
+    state.skillRead = false;
+    state.skillReadAt = undefined;
+  }
+  for (const guidePath of [...state.languageGuidesRead]) {
+    const loadedAt = state.languageGuidesReadAt.get(guidePath);
+    if (loadedAt === undefined || state.turn - loadedAt >= ttlTurns) {
+      state.languageGuidesRead.delete(guidePath);
+      state.languageGuidesReadAt.delete(guidePath);
+    }
+  }
 }
 
 export function registerGuidelineGuard(
   pi: ExtensionAPI,
   state: GuidelineReadState,
 ): void {
-
   pi.on('tool_execution_end', (event, ctx) => {
     if (event.toolName !== GUIDELINES_TOOL_NAME) {
       return;
@@ -150,8 +184,12 @@ function finalReadMatchesFile(
   if (delivered === undefined) {
     return false;
   }
+  const canonical = canonicalizePath(path, cwd);
+  if (canonical === undefined) {
+    return false;
+  }
   try {
-    return delivered === readFileSync(canonicalizePath(path, cwd), 'utf8');
+    return delivered === readFileSync(canonical, 'utf8');
   } catch (error) {
     if (!(error instanceof Error)) {
       throw error;
@@ -197,14 +235,19 @@ export function recordGuidelineRead(
   }
 
   const canonicalPath = canonicalizePath(path, cwd);
+  if (canonicalPath === undefined) {
+    return;
+  }
   if (canonicalPath === canonicalCatalogPath(GUIDELINE_SKILL_PATH)) {
     state.skillRead = true;
+    state.skillReadAt = state.turn;
     return;
   }
 
   for (const guide of LANGUAGE_GUIDES) {
     if (canonicalPath === canonicalCatalogPath(guide.path)) {
       state.languageGuidesRead.add(guide.path);
+      state.languageGuidesReadAt.set(guide.path, state.turn);
       return;
     }
   }
@@ -251,10 +294,8 @@ function canonicalCatalogPath(path: string): string {
   return canonical;
 }
 
-function canonicalizePath(path: string, cwd: string): string {
-  const expanded = expandHome(stripLeadingAt(path));
-  const absolute = isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
-  return realpathOr(normalize(absolute));
+function canonicalizePath(path: string, cwd: string): string | undefined {
+  return resolveFileToolPath(cwd, path);
 }
 
 function realpathOr(path: string): string {
@@ -263,18 +304,4 @@ function realpathOr(path: string): string {
   } catch {
     return path;
   }
-}
-
-function expandHome(path: string): string {
-  if (path === '~') {
-    return homedir();
-  }
-  if (path.startsWith('~/') || path.startsWith('~\\')) {
-    return join(homedir(), path.slice(2));
-  }
-  return path;
-}
-
-function stripLeadingAt(path: string): string {
-  return path.startsWith('@') ? path.slice(1) : path;
 }

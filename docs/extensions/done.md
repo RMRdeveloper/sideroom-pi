@@ -8,23 +8,33 @@ instructions and the guidelines review.
 ## Check-command detection
 
 Detected from `ctx.cwd`, in order, cached per working directory until an
-observed `write` or `edit` changes a file that determines it:
+observed `write` or `edit` changes a file that determines it (UTF-8 BOMs are
+stripped before parsing JSON):
 
 1. `package.json` script, first of `check` → `test` → `lint` → `typecheck` →
    `types`, run with the lockfile's package manager (`pnpm`, `yarn`, `bun`,
-   else `npm`; Yarn omits `run`).
-2. `pytest -q` when `pyproject.toml` or `setup.py` exists.
+   else `npm`; lockfile lookup ascends up to 8 parent folders stopping at `.git`
+   for monorepos).
+2. `pytest -q` when `pyproject.toml`, `setup.py`, or `pytest.ini` exists.
 3. `go test ./...` when `go.mod` exists.
 4. `cargo test` when `Cargo.toml` exists.
-5. `make check` when the `Makefile` has a `check:` target.
+5. `composer.json` script (`check` → `test`, surfacing invalid JSON as a
+   detection error).
+6. `mvn test` when `pom.xml` exists.
+7. `./gradlew test` (or `gradle test`) when `build.gradle` / `build.gradle.kts`
+   exists.
+8. `make check` when the `Makefile` has a `check:` target.
 
-Detection observes one command, not an aggregate of equivalent checks.
-A result confirms that command only when the shell text is the exact detected
-command, run in that working directory, and started after the latest observed
-mutation there. Extra arguments, help flags, another directory, newlines, and
-shell joins stay unconfirmed. They never block the command and never trigger a
-retry. A detection error publishes `outcome: unknown` instead of a pass, and
-does not block bash. An unobserved disk edit is not a detection change.
+Detection observes one command, accepting equivalent forms of the same command
+(for example `npm test` / `npm run test`, `pnpm test` / `pnpm run test`,
+`yarn test` / `yarn run test`, `bun test` / `bun run test`, and `pytest` /
+`uv run pytest` / `poetry run pytest`). Both `bash` and `powershell` tool calls
+are observed. A result confirms that command only when run in that working
+directory and started after the latest observed mutation there. Extra arguments,
+help flags, another directory, newlines, and shell joins stay unconfirmed. They
+never block the command and never trigger a retry. A detection error publishes
+`outcome: unknown` instead of a pass, and does not block shell execution. An
+unobserved disk edit is not a detection change.
 
 ## Observed state
 
