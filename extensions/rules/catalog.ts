@@ -37,11 +37,26 @@ export const RULE_SEVERITY: Readonly<Record<RuleId, RuleSeverity>> = {
   'suppressed-type-errors': SEVERITY.warn,
 };
 
+export const RULE_LABEL: Readonly<Record<RuleId, string>> = {
+  'braced-conditionals': 'Braced conditionals',
+  'explicit-any': 'Explicit any',
+  'explicit-error-handling': 'Explicit error handling',
+  'clear-names': 'Clear names',
+  comments: 'Comments',
+  'debug-artifacts': 'Debug artifacts',
+  'suppressed-type-errors': 'Suppressed type errors',
+};
+
 export function languageForPath(path: string): LanguageId {
   const normalized = path.replaceAll('\\', '/').toLowerCase();
   const separator = normalized.lastIndexOf('/');
   const fileName = normalized.slice(separator + 1);
-  if (fileName.endsWith('.ts') || fileName.endsWith('.tsx')) {
+  if (
+    fileName.endsWith('.ts') ||
+    fileName.endsWith('.tsx') ||
+    fileName.endsWith('.mts') ||
+    fileName.endsWith('.cts')
+  ) {
     return LANGUAGE.typescript;
   }
   if (
@@ -61,7 +76,7 @@ export function languageForPath(path: string): LanguageId {
   if (fileName.endsWith('.php')) {
     return LANGUAGE.php;
   }
-  if (fileName.endsWith('.py')) {
+  if (fileName.endsWith('.py') || fileName.endsWith('.pyi')) {
     return LANGUAGE.python;
   }
   if (fileName.endsWith('.rs')) {

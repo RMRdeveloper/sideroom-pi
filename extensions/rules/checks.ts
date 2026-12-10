@@ -9,7 +9,7 @@ import {
 import { maskNonCode } from './lexer.ts';
 import type { AddedLine, RuleViolation } from './model.ts';
 
-const BANNED_ALTERNATION = 'data|info|temp|tmp|result|obj|val|x';
+const BANNED_ALTERNATION = 'data|info|temp|tmp|result|obj|val|x|arr';
 const CONTROL_HEADER = /\b(?:if|else\s+if|for|while)\s*\(/g;
 const ELSE_KEYWORD = /\belse\b/g;
 const PYTHON_INLINE_SUITE =
@@ -18,26 +18,40 @@ const PYTHON_INLINE_SUITE =
 const EMPTY_CATCH =
   /\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?:(?:\/\/[^\n]*|\/\*[\s\S]*?\*\/)\s*)?\}/g;
 const SWALLOW_RETURN =
-  /\bcatch\s*(?:\([^)]*\))?\s*\{\s*return\s+(?:null|undefined|void\s+0)\s*;?\s*\}/g;
-const PYTHON_SWALLOW =
-  /^[ \t]*except\b[^:\n]*:[ \t]*(?:pass|\.\.\.)[ \t]*(?:#[^\n]*)?$/gm;
-const PYTHON_SWALLOW_BLOCK =
-  /^[ \t]*except\b[^:\n]*:[ \t]*\n[ \t]*(?:pass|\.\.\.)[ \t]*(?:#[^\n]*)?$/gm;
+  /\bcatch\s*(?:\([^)]*\))?\s*\{\s*return(?:\s+(?:null|undefined|false|0|void\s+0))?\s*;?\s*\}/g;
+const PROMISE_SWALLOW =
+  /\.catch\(\s*(?:\(\s*\w*\s*\)\s*=>|\(\s*\)\s*=>)\s*(?:\{\s*\}|null|undefined|false)\s*\)/g;
+const LOG_ONLY_CATCH =
+  /\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?:console\.(?:log|debug|info|warn|error)\([^)]*\)\s*;?\s*)+\}/g;
+const GO_EMPTY_ERR = /\bif\s+err\s*!=\s*nil\s*\{\s*\}/g;
+const GO_DISCARD_ERR = /\bif\s+err\s*!=\s*nil\s*\{\s*_\s*=\s*err\s*;?\s*\}/g;
+const RUST_DISCARD_BINDING = /^[ \t]*let\s+_\s*=/gm;
+const RUST_DISCARD_OK =
+  /^[ \t]*(?!let\b|return\b|const\b|static\b)[^=\n]*\.ok\(\)\s*;\s*$/gm;
+const PYTHON_SWALLOW_STATEMENT = /^(?:pass|\.\.\.|continue|return\s+None)\s*$/;
 
-const TODO_COMMENT = /(?:\/\/|#|\/\*)[^\n]*\b(?:TODO|FIXME|XXX|HACK)\b/;
+const TODO_COMMENT = /(?:\/\/|#|\/\*)\s*(?:TODO|FIXME|XXX|HACK)\b/i;
 const COMMENTED_CODE =
   /^\s*(?:\/\/|#)\s*(?:if|for|while|return|const|let|var|function|class|def|import|from|print|console|await|async)\b/;
 const CODE_LIKE_COMMENT = /^\s*(?:\/\/|#).*[;{}]\s*$/;
 
-const DEBUG_PATTERNS: readonly RegExp[] = [
-  /\bconsole\.(?:log|debug)\s*\(/,
-  /\bdebugger\b/,
-  /^\s*print\s*\(/,
-  /\bvar_dump\s*\(/,
-  /\bdd\s*\(/,
-  /\bdump\s*\(/,
-  /\bdbg!\s*\(/,
-];
+const DEBUG_PATTERNS_BY_LANGUAGE: Readonly<
+  Partial<Record<LanguageId, readonly RegExp[]>>
+> = {
+  [LANGUAGE.typescript]: [
+    /\bconsole\.(?:log|debug|trace)\s*\(/,
+    /\bdebugger\b/,
+  ],
+  [LANGUAGE.javascript]: [
+    /\bconsole\.(?:log|debug|trace)\s*\(/,
+    /\bdebugger\b/,
+  ],
+  [LANGUAGE.python]: [/^\s*print\s*\(/, /\bbreakpoint\s*\(\s*\)/],
+  [LANGUAGE.go]: [/\bfmt\.Print(?:ln|f)?\s*\(/],
+  [LANGUAGE.rust]: [/\bdbg!\s*\(/],
+  [LANGUAGE.java]: [/\bSystem\.out\.print/],
+  [LANGUAGE.php]: [/\bvar_dump\s*\(/, /\bdd\s*\(/, /\bdump\s*\(/],
+};
 
 const EXPLICIT_ANY_PATTERNS: readonly RegExp[] = [
   /\bas\s+any\b/,
@@ -76,9 +90,9 @@ export function evaluateAddedLines(
   const codeLines = code.split('\n');
   const usesBracedConditionals = supportsBracedConditionals(language);
   const usesExplicitAny = supportsExplicitAny(language);
-  const commentLines = usesExplicitAny
-    ? maskNonCode(joined, language, { keepComments: true }).split('\n')
-    : [];
+  const commentLines = maskNonCode(joined, language, {
+    keepComments: true,
+  }).split('\n');
 
   if (includeStructural && usesBracedConditionals) {
     collectBracedConditionals(code, lines, violations);
@@ -96,23 +110,24 @@ export function evaluateAddedLines(
       line: added.line,
       text: codeLines[index] ?? '',
     };
+    const commentLine: AddedLine = {
+      line: added.line,
+      text: commentLines[index] ?? '',
+    };
     if (language === LANGUAGE.python) {
       collectPythonSuite(codeLine, violations);
     }
     if (usesExplicitAny) {
       collectExplicitAny(codeLine, violations);
-      collectSuppressedTypeErrors(
-        { line: added.line, text: commentLines[index] ?? '' },
-        violations,
-      );
+      collectSuppressedTypeErrors(commentLine, violations);
     }
     collectClearNames(codeLine, violations);
-    collectComments(added, violations);
-    collectDebugArtifacts(codeLine, violations);
+    collectComments(commentLine, violations);
+    collectDebugArtifacts(language, codeLine, violations);
   }
 
   if (includeStructural) {
-    collectErrorHandling(language, code, lines, violations);
+    collectErrorHandling(language, joined, code, lines, violations);
   }
   return dedupe(violations);
 }
@@ -122,9 +137,12 @@ export function evaluateContextualChange(
   source: string,
   added: readonly AddedLine[],
 ): RuleViolation[] {
+  const normalizedSource = source.replaceAll('\r\n', '\n');
   const addedLineNumbers = new Set(added.map((line) => line.line));
-  const masked = maskNonCode(source, language);
-  const commented = maskNonCode(source, language, { keepComments: true });
+  const masked = maskNonCode(normalizedSource, language);
+  const commented = maskNonCode(normalizedSource, language, {
+    keepComments: true,
+  });
   const commentLines = commented.split('\n');
   const contextualAdded = added.map((line) => ({
     line: line.line,
@@ -132,12 +150,13 @@ export function evaluateContextualChange(
   }));
   return dedupe([
     ...evaluateAddedLines(language, contextualAdded, { structural: false }),
-    ...structuralFindings(language, masked, addedLineNumbers),
+    ...structuralFindings(language, normalizedSource, masked, addedLineNumbers),
   ]);
 }
 
 function structuralFindings(
   language: LanguageId,
+  rawSource: string,
   code: string,
   addedLineNumbers: ReadonlySet<number>,
 ): RuleViolation[] {
@@ -145,7 +164,13 @@ function structuralFindings(
   if (supportsBracedConditionals(language)) {
     collectContextualConditionals(code, addedLineNumbers, violations);
   }
-  collectContextualSwallow(language, code, addedLineNumbers, violations);
+  collectContextualSwallow(
+    language,
+    rawSource,
+    code,
+    addedLineNumbers,
+    violations,
+  );
   return violations;
 }
 
@@ -154,7 +179,10 @@ function collectContextualConditionals(
   addedLineNumbers: ReadonlySet<number>,
   violations: RuleViolation[],
 ): void {
-  const controlMatcher = new RegExp(CONTROL_HEADER.source, CONTROL_HEADER.flags);
+  const controlMatcher = new RegExp(
+    CONTROL_HEADER.source,
+    CONTROL_HEADER.flags,
+  );
   for (const match of code.matchAll(controlMatcher)) {
     const matchOffset = match.index ?? 0;
     const openingOffset = code.indexOf('(', matchOffset);
@@ -169,42 +197,70 @@ function collectContextualConditionals(
     if (bodyOffset === undefined || code[bodyOffset] === '{') {
       continue;
     }
-    const line = addedLineInSpan(code, addedLineNumbers, matchOffset, bodyOffset);
+    const line = addedLineInSpan(
+      code,
+      addedLineNumbers,
+      matchOffset,
+      bodyOffset,
+    );
     if (line === undefined) {
       continue;
     }
-    violations.push(violation(
-      'braced-conditionals',
-      '[braced-conditionals] Wrap the conditional body in braces.',
-      line,
-    ));
+    violations.push(
+      violation(
+        'braced-conditionals',
+        '[braced-conditionals] Wrap the conditional body in braces.',
+        line,
+      ),
+    );
   }
 
   const elseMatcher = new RegExp(ELSE_KEYWORD.source, ELSE_KEYWORD.flags);
   for (const match of code.matchAll(elseMatcher)) {
     const matchOffset = match.index ?? 0;
     const bodyOffset = nextCodeOffset(code, matchOffset + match[0].length);
-    if (bodyOffset === undefined || code[bodyOffset] === '{' || startsWithWord(code, bodyOffset, 'if')) {
+    if (
+      bodyOffset === undefined ||
+      code[bodyOffset] === '{' ||
+      startsWithWord(code, bodyOffset, 'if')
+    ) {
       continue;
     }
-    const line = addedLineInSpan(code, addedLineNumbers, matchOffset, bodyOffset);
+    const line = addedLineInSpan(
+      code,
+      addedLineNumbers,
+      matchOffset,
+      bodyOffset,
+    );
     if (line === undefined) {
       continue;
     }
-    violations.push(violation(
-      'braced-conditionals',
-      '[braced-conditionals] Wrap the conditional body in braces.',
-      line,
-    ));
+    violations.push(
+      violation(
+        'braced-conditionals',
+        '[braced-conditionals] Wrap the conditional body in braces.',
+        line,
+      ),
+    );
   }
 }
 
 function collectContextualSwallow(
   language: LanguageId,
+  rawSource: string,
   code: string,
   addedLineNumbers: ReadonlySet<number>,
   violations: RuleViolation[],
 ): void {
+  if (language === LANGUAGE.python) {
+    collectPythonSwallowLines(
+      rawSource.split('\n'),
+      code.split('\n'),
+      (lineNumber) => addedLineNumbers.has(lineNumber),
+      violations,
+    );
+    return;
+  }
   const patterns = swallowPatterns(language);
   for (const pattern of patterns) {
     const matcher = new RegExp(pattern.source, pattern.flags);
@@ -219,23 +275,116 @@ function collectContextualSwallow(
       if (line === undefined) {
         continue;
       }
-      violations.push(violation(
-        'explicit-error-handling',
-        '[explicit-error-handling] Do not swallow errors; rethrow with context or let them propagate.',
-        line,
-      ));
+      violations.push(
+        violation(
+          'explicit-error-handling',
+          '[explicit-error-handling] Do not swallow errors; rethrow with context or let them propagate.',
+          line,
+        ),
+      );
     }
   }
 }
 
 function swallowPatterns(language: LanguageId): readonly RegExp[] {
-  if (language === LANGUAGE.python) {
-    return [PYTHON_SWALLOW, PYTHON_SWALLOW_BLOCK];
-  }
-  if (language === LANGUAGE.generic) {
+  if (language === LANGUAGE.generic || language === LANGUAGE.python) {
     return [];
   }
-  return [EMPTY_CATCH, SWALLOW_RETURN];
+  if (language === LANGUAGE.go) {
+    return [GO_EMPTY_ERR, GO_DISCARD_ERR];
+  }
+  if (language === LANGUAGE.rust) {
+    return [RUST_DISCARD_BINDING, RUST_DISCARD_OK];
+  }
+  return [EMPTY_CATCH, SWALLOW_RETURN, PROMISE_SWALLOW, LOG_ONLY_CATCH];
+}
+
+function collectPythonSwallowLines(
+  rawLines: readonly string[],
+  maskedLines: readonly string[],
+  includeLine: (lineNumber: number) => boolean,
+  violations: RuleViolation[],
+): void {
+  for (let index = 0; index < rawLines.length; index += 1) {
+    const code = (maskedLines[index] ?? '').trim();
+    const header = /^except\b[^:]*:(.*)$/.exec(code);
+    if (header === null) {
+      continue;
+    }
+    const inline = (header[1] ?? '').trim();
+    if (inline.length > 0) {
+      if (PYTHON_SWALLOW_STATEMENT.test(inline) && includeLine(index + 1)) {
+        violations.push(
+          violation(
+            'explicit-error-handling',
+            '[explicit-error-handling] Do not swallow errors; rethrow with context or let them propagate.',
+            index + 1,
+          ),
+        );
+      }
+      continue;
+    }
+    const block = pythonIndentedBlock(rawLines, maskedLines, index);
+    if (
+      block.statements.length === 0 ||
+      block.statements.every((statement) =>
+        PYTHON_SWALLOW_STATEMENT.test(statement),
+      )
+    ) {
+      let flaggedLine: number | undefined;
+      for (let line = index + 1; line <= block.endLine; line += 1) {
+        if (includeLine(line)) {
+          flaggedLine = line;
+          break;
+        }
+      }
+      if (flaggedLine !== undefined) {
+        violations.push(
+          violation(
+            'explicit-error-handling',
+            '[explicit-error-handling] Do not swallow errors; rethrow with context or let them propagate.',
+            flaggedLine,
+          ),
+        );
+      }
+    }
+  }
+}
+
+function pythonIndentedBlock(
+  rawLines: readonly string[],
+  maskedLines: readonly string[],
+  headerIndex: number,
+): { readonly statements: readonly string[]; readonly endLine: number } {
+  const headerIndent = indentationWidth(rawLines[headerIndex] ?? '');
+  const statements: string[] = [];
+  let endLine = headerIndex + 1;
+  for (let index = headerIndex + 1; index < rawLines.length; index += 1) {
+    const masked = (maskedLines[index] ?? '').trim();
+    if (masked.length === 0) {
+      continue;
+    }
+    if (indentationWidth(rawLines[index] ?? '') <= headerIndent) {
+      break;
+    }
+    statements.push(masked);
+    endLine = index + 1;
+  }
+  return { statements, endLine };
+}
+
+function indentationWidth(line: string): number {
+  let width = 0;
+  for (const character of line) {
+    if (character === ' ') {
+      width += 1;
+    } else if (character === '\t') {
+      width += 4;
+    } else {
+      break;
+    }
+  }
+  return width;
 }
 
 function addedLineInSpan(
@@ -350,20 +499,28 @@ function collectPythonSuite(
 
 function collectErrorHandling(
   language: LanguageId,
+  joinedRaw: string,
   code: string,
   lines: readonly AddedLine[],
   violations: RuleViolation[],
 ): void {
   if (language === LANGUAGE.python) {
-    collectPattern(PYTHON_SWALLOW, code, lines, violations);
-    collectPattern(PYTHON_SWALLOW_BLOCK, code, lines, violations);
+    const pythonViolations: RuleViolation[] = [];
+    collectPythonSwallowLines(
+      joinedRaw.split('\n'),
+      code.split('\n'),
+      () => true,
+      pythonViolations,
+    );
+    for (const found of pythonViolations) {
+      const mappedLine = lines[found.line - 1]?.line ?? found.line;
+      violations.push({ ...found, line: mappedLine });
+    }
     return;
   }
-  if (language === LANGUAGE.generic) {
-    return;
+  for (const pattern of swallowPatterns(language)) {
+    collectPattern(pattern, code, lines, violations);
   }
-  collectPattern(EMPTY_CATCH, code, lines, violations);
-  collectPattern(SWALLOW_RETURN, code, lines, violations);
 }
 
 function collectPattern(
@@ -428,27 +585,35 @@ function pushClearName(
   );
 }
 
-function collectComments(added: AddedLine, violations: RuleViolation[]): void {
+function collectComments(
+  commentLine: AddedLine,
+  violations: RuleViolation[],
+): void {
   if (
-    TODO_COMMENT.test(added.text) ||
-    COMMENTED_CODE.test(added.text) ||
-    CODE_LIKE_COMMENT.test(added.text)
+    TODO_COMMENT.test(commentLine.text) ||
+    COMMENTED_CODE.test(commentLine.text) ||
+    CODE_LIKE_COMMENT.test(commentLine.text)
   ) {
     violations.push(
       violation(
         'comments',
         '[comments] Remove stale TODO/FIXME or commented-out code; keep only non-obvious intent.',
-        added.line,
+        commentLine.line,
       ),
     );
   }
 }
 
 function collectDebugArtifacts(
+  language: LanguageId,
   added: AddedLine,
   violations: RuleViolation[],
 ): void {
-  if (DEBUG_PATTERNS.some((pattern) => pattern.test(added.text))) {
+  const patterns = DEBUG_PATTERNS_BY_LANGUAGE[language];
+  if (patterns === undefined) {
+    return;
+  }
+  if (patterns.some((pattern) => pattern.test(added.text))) {
     violations.push(
       violation(
         'debug-artifacts',

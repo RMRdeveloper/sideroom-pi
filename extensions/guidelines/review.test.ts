@@ -4,7 +4,16 @@ import type {
   AgentBeforeSettleEventResult,
   ExtensionAPI,
 } from '@earendil-works/pi-coding-agent';
-import { REVIEW_NOTE_EVENT } from '../shared/review-note.ts';
+import { registerCheckStatus } from '../shared/check-status.ts';
+import {
+  DEFAULT_SIDEROOM_SETTINGS,
+  type SideroomSettings,
+} from '../shared/config.ts';
+import {
+  registerJevNotesChannel,
+  REVIEW_NOTE_EVENT,
+} from '../shared/review-note.ts';
+import { registerRulesStatus } from '../shared/rules-status.ts';
 import registerGuidelines from './index.ts';
 import {
   createReviewState,
@@ -22,6 +31,7 @@ type EventHandler = (event: never, ctx?: never) => unknown;
 type BusHandler = (data: unknown) => void;
 
 interface Harness {
+  readonly api: ExtensionAPI;
   readonly handlers: Map<string, EventHandler>;
   readonly bus: Map<string, BusHandler[]>;
   readonly steers: AgentBeforeSettleEventResult[];
@@ -41,7 +51,9 @@ const EARLIER_ENTRY = {
   display: false,
 };
 
-function register(): Harness {
+function register(
+  settings: SideroomSettings = DEFAULT_SIDEROOM_SETTINGS,
+): Harness {
   const handlers = new Map<string, EventHandler>();
   const bus = new Map<string, BusHandler[]>();
   const api = {
@@ -70,8 +82,8 @@ function register(): Harness {
     registerTool() {},
     getActiveTools: () => ['read', 'edit', 'write'],
   } as unknown as ExtensionAPI;
-  registerGuidelines(api);
-  return { handlers, bus, steers: [] };
+  registerGuidelines(api, { loadSettings: () => settings });
+  return { api, handlers, bus, steers: [] };
 }
 
 function emitNote(harness: Harness, payload: unknown): void {
@@ -92,19 +104,26 @@ function handlerOf(harness: Harness, name: string): EventHandler {
   return handler;
 }
 
-function mutate(harness: Harness, isError = false): void {
+function mutate(
+  harness: Harness,
+  isError = false,
+  path = 'src/example.ts',
+): void {
   handlerOf(harness, 'tool_result')(
     {
       toolName: 'write',
       toolCallId: 't1',
-      input: { path: 'src/example.ts' },
+      input: { path },
       isError,
     } as never,
     { cwd: process.cwd() } as never,
   );
 }
 
-async function settle(harness: Harness, options: SettleOptions = {}): Promise<void> {
+async function settle(
+  harness: Harness,
+  options: SettleOptions = {},
+): Promise<void> {
   const steer = await handlerOf(harness, 'agent_before_settle')(
     {
       type: 'agent_before_settle',
@@ -132,7 +151,7 @@ function input(
   handlerOf(harness, 'input')({ source, streamingBehavior } as never);
 }
 
-test('names a passed check and an undetectable check, and stays quiet otherwise', () => {
+test('names passed, failed, and undetectable checks, and stays quiet otherwise', () => {
   assert.match(
     formatCheckNote({
       command: 'npm run check',
@@ -141,20 +160,34 @@ test('names a passed check and an undetectable check, and stays quiet otherwise'
     }),
     /npm run check.*passed after the latest successful file mutation/,
   );
-  assert.match(formatCheckNote({
-    command: undefined,
-    green: false,
-    outcome: 'unknown',
-  }), /could not be detected/);
+  assert.match(
+    formatCheckNote({
+      command: 'npm run check',
+      green: false,
+      outcome: 'failed',
+    }),
+    /Last check failed: `npm run check`/,
+  );
+  assert.match(
+    formatCheckNote({
+      command: undefined,
+      green: false,
+      outcome: 'unknown',
+    }),
+    /could not be detected/,
+  );
   assert.equal(formatCheckNote(undefined), '');
-  assert.equal(formatCheckNote({
-    command: 'npm run check',
-    green: false,
-    outcome: 'failed',
-  }), '');
+  assert.equal(
+    formatCheckNote({
+      command: 'npm run check',
+      green: false,
+      outcome: 'not-run',
+    }),
+    '',
+  );
 });
 
-test('appends one hidden review and continues after a mutation settles', async () => {
+test('appends one hidden review with changed files and continues after a mutation settles', async () => {
   const harness = register();
   mutate(harness);
   await settle(harness);
@@ -165,7 +198,7 @@ test('appends one hidden review and continues after a mutation settles', async (
         {
           type: 'custom_message',
           customType: REVIEW_STEER_TYPE,
-          content: REVIEW_STEER,
+          content: `${REVIEW_STEER}\n\nChanged files this turn: \`src/example.ts\`.`,
           display: false,
         },
       ],
@@ -234,8 +267,30 @@ test('yields to a pending user message', async () => {
   assert.equal(harness.steers.length, 1);
 });
 
-test('steers at most once per turn and not again on its own continuation', async () => {
+test('re-arms at most up to maxPasses when review edits files and never loops without edits', async () => {
   const harness = register();
+  mutate(harness, false, 'src/first.ts');
+  await settle(harness);
+  assert.equal(harness.steers.length, 1);
+
+  await settle(harness);
+  assert.equal(harness.steers.length, 1);
+
+  mutate(harness, false, 'src/second.ts');
+  await settle(harness);
+  assert.equal(harness.steers.length, 2);
+  assert.match(steerText(harness, 1), /Changed files this turn: `src\/second\.ts`\./);
+
+  mutate(harness, false, 'src/third.ts');
+  await settle(harness);
+  assert.equal(harness.steers.length, 2);
+});
+
+test('respects review.maxPasses = 1 when configured', async () => {
+  const harness = register({
+    ...DEFAULT_SIDEROOM_SETTINGS,
+    review: { maxPasses: 1, skipWhenVerified: false },
+  });
   mutate(harness);
   await settle(harness);
   mutate(harness);
@@ -243,8 +298,11 @@ test('steers at most once per turn and not again on its own continuation', async
   assert.equal(harness.steers.length, 1);
 });
 
-test('does not re-arm on a message typed while the run is active', async () => {
-  const harness = register();
+test('does not reset the review pass budget on streaming or extension input', async () => {
+  const harness = register({
+    ...DEFAULT_SIDEROOM_SETTINGS,
+    review: { maxPasses: 1, skipWhenVerified: false },
+  });
   mutate(harness);
   await settle(harness);
 
@@ -254,11 +312,17 @@ test('does not re-arm on a message typed while the run is active', async () => {
   input(harness, 'interactive', 'followUp');
   mutate(harness);
   await settle(harness);
+  input(harness, 'extension');
+  mutate(harness);
+  await settle(harness);
   assert.equal(harness.steers.length, 1);
 });
 
 test('re-arms after an idle user prompt and a new mutation', async () => {
-  const harness = register();
+  const harness = register({
+    ...DEFAULT_SIDEROOM_SETTINGS,
+    review: { maxPasses: 1, skipWhenVerified: false },
+  });
   mutate(harness);
   await settle(harness);
   assert.equal(harness.steers.length, 1);
@@ -270,17 +334,6 @@ test('re-arms after an idle user prompt and a new mutation', async () => {
   mutate(harness);
   await settle(harness);
   assert.equal(harness.steers.length, 2);
-});
-
-test('does not re-arm on extension-sourced input', async () => {
-  const harness = register();
-  mutate(harness);
-  await settle(harness);
-
-  input(harness, 'extension');
-  mutate(harness);
-  await settle(harness);
-  assert.equal(harness.steers.length, 1);
 });
 
 test('clears review state when a session starts', async () => {
@@ -302,24 +355,90 @@ test('keeps review state independent of the read-gate reset', async () => {
   assert.equal(harness.steers.length, 1);
 });
 
-test('carries semantic notes gathered before the review', async () => {
+test('carries semantic notes, open mechanical notes, and degraded rules in the review', async () => {
   const harness = register();
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: ['Explicit any'],
+    openNotes: [{ target: 'src/example.ts', rules: ['Clear names'] }],
+  }));
   mutate(harness);
   emitNote(harness, { text: 'Jev flagged src/example.ts' });
   await settle(harness);
 
-  assert.equal(
-    steerText(harness, 0),
-    `${REVIEW_STEER}\n\nJev flagged src/example.ts`,
-  );
+  const text = steerText(harness, 0);
+  assert.match(text, /Jev flagged src\/example\.ts/);
+  assert.match(text, /Changed files this turn: `src\/example\.ts`\./);
+  assert.match(text, /Unresolved mechanical notes this turn/);
+  assert.match(text, /- `src\/example\.ts`: Clear names/);
+  assert.match(text, /Rules degraded by circuit breaker this turn.*Explicit any/);
 });
 
-test('follows up once on notes that arrive after the review fired', async () => {
+test('pulls buffered Jev notes at settle and confirms delivery', async () => {
+  const harness = register();
+  let delivered = false;
+  let pending = true;
+  registerJevNotesChannel(harness.api, {
+    hasPending: () => pending,
+    pull: () => {
+      pending = false;
+      return {
+        text: 'Sideroom Jev review (advisory, never a gate):\n- `src/example.ts` [fail-fast] p=0.91',
+        confirmDelivered: () => {
+          delivered = true;
+        },
+      };
+    },
+  });
+  mutate(harness);
+  await settle(harness);
+  assert.equal(delivered, true);
+  assert.match(steerText(harness, 0), /\[fail-fast\] p=0\.91/);
+});
+
+test('skips review continuation when skipWhenVerified is enabled and everything is clean and green', async () => {
+  const harness = register({
+    ...DEFAULT_SIDEROOM_SETTINGS,
+    review: { maxPasses: 2, skipWhenVerified: true },
+  });
+  registerCheckStatus(harness.api, () => ({
+    command: 'npm run check',
+    green: true,
+    outcome: 'passed',
+  }));
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: [],
+    openNotes: [],
+  }));
+  mutate(harness);
+  await settle(harness);
+  assert.deepEqual(harness.steers, []);
+});
+
+test('still sends review when skipWhenVerified is enabled but open mechanical notes exist', async () => {
+  const harness = register({
+    ...DEFAULT_SIDEROOM_SETTINGS,
+    review: { maxPasses: 2, skipWhenVerified: true },
+  });
+  registerCheckStatus(harness.api, () => ({
+    command: 'npm run check',
+    green: true,
+    outcome: 'passed',
+  }));
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: [],
+    openNotes: [{ target: 'src/example.ts', rules: ['Debug artifacts'] }],
+  }));
+  mutate(harness);
+  await settle(harness);
+  assert.equal(harness.steers.length, 1);
+  assert.match(steerText(harness, 0), /Debug artifacts/);
+});
+
+test('follows up once on late notes that arrive after the review fired without new edits', async () => {
   const harness = register();
   mutate(harness);
   await settle(harness);
 
-  mutate(harness);
   emitNote(harness, { text: 'first late note' });
   await settle(harness);
   assert.equal(
@@ -327,7 +446,6 @@ test('follows up once on notes that arrive after the review fired', async () => 
     `${REVIEW_NOTES_STEER}\n\nfirst late note`,
   );
 
-  mutate(harness);
   emitNote(harness, { text: 'second late note' });
   await settle(harness);
   assert.equal(harness.steers.length, 2);
@@ -351,7 +469,10 @@ test('ignores a malformed note', async () => {
   emitNote(harness, { note: 'wrong shape' });
   emitNote(harness, 'plain string');
   await settle(harness);
-  assert.equal(steerText(harness, 0), REVIEW_STEER);
+  assert.equal(
+    steerText(harness, 0),
+    `${REVIEW_STEER}\n\nChanged files this turn: \`src/example.ts\`.`,
+  );
 });
 
 test('drops notes from the previous turn on an idle user prompt', async () => {
@@ -363,7 +484,10 @@ test('drops notes from the previous turn on an idle user prompt', async () => {
   input(harness, 'interactive');
   mutate(harness);
   await settle(harness);
-  assert.equal(steerText(harness, 1), REVIEW_STEER);
+  assert.equal(
+    steerText(harness, 1),
+    `${REVIEW_STEER}\n\nChanged files this turn: \`src/example.ts\`.`,
+  );
 });
 
 test('a workflow note alone starts one evidence-based review', async () => {
@@ -381,20 +505,26 @@ test('a workflow note alone starts one evidence-based review', async () => {
   assert.equal(pendingReviewSteer(state), undefined);
 });
 
-test('shouldReview requires a mutation and an unarmed flag', async () => {
+test('shouldReview requires a mutation and respects maxPasses', async () => {
   const state = createReviewState();
   assert.equal(shouldReview(state), false);
 
   state.mutated = true;
+  state.mutatedSinceReview = true;
   assert.equal(shouldReview(state), true);
 
-  state.steeredThisTurn = true;
+  markReviewSteered(state);
   assert.equal(shouldReview(state), false);
+
+  state.mutatedSinceReview = true;
+  assert.equal(shouldReview(state, 2), true);
+  assert.equal(shouldReview(state, 1), false);
 
   resetReviewTurn(state);
   assert.equal(shouldReview(state), false);
   assert.equal(state.mutated, false);
   assert.equal(state.steeredThisTurn, false);
+  assert.equal(state.reviewPasses, 0);
 });
 
 test('keeps the review armed when an earlier handler continues implementation', async () => {
@@ -431,12 +561,12 @@ test('delivers a questionnaire note at settle without requiring a code mutation'
 test('a late workflow note preserves the task-review contract without code changes', async () => {
   const state = createReviewState();
   state.notes.push('Question options overlap');
-  markReviewSteered(state);
+  markReviewSteered(state, { countPass: false });
   state.notes.push('Completion claim contradicts observed checks');
   const steer = pendingReviewSteer(state) ?? '';
   assert.match(steer, /questionnaire or task contract/);
   assert.match(steer, /Run project checks only if the code changed/);
-  markReviewSteered(state);
+  markReviewSteered(state, { countPass: false });
   state.notes.push('Further advisory note');
   assert.equal(pendingReviewSteer(state), undefined);
 });

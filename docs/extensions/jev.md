@@ -11,26 +11,37 @@ mechanical check can decide.
   request is made and Sideroom behaves exactly as it does without this
   extension.
 - **Warn only, at the end of the run.** A finding is not appended to the tool
-  result. Jev emits it on `pi.events` (`sideroom:review-note`), and the
-  guidelines review carries it in its end-of-run steer. A note that arrives
-  after the review fired gets one follow-up steer per turn. Nothing blocks, and
-  nothing reaches the system prompt, so the cached prefix survives.
-- **A queued review for each successful mutation worth asking about**, carrying only the
-  applicable `noul` questions and one shared state. No request is made for a
-  file outside a supported language (`.md`, `.json`, `.yaml`, lockfiles), for an
-  edit that adds no lines, or for a file outside the working directory.
+  result. Code findings are buffered per file, cleared automatically if that
+  file is re-edited before delivery, sorted by probability descending, capped to
+  `jev.maxNotes` (default `3`), and pulled by the guidelines review at
+  `agent_before_settle` (`registerJevNotesChannel`). Workflow findings
+  (`sideroom_ask`, `sideroom_todo`) travel on `sideroom:review-note`. Nothing
+  blocks, and nothing reaches the system prompt, so the cached prefix survives.
+- **Global review gate (`would-reject`).** Every code and workflow request
+  includes a `would-reject` gate question. Findings are suppressed whenever the
+  gate answer is missing or below `jev.gate` (default `0.6`).
+- **A queued review for each successful mutation worth asking about**, carrying
+  only the applicable `noul` questions and one shared state. No request is made
+  for a file outside a supported language (`.md`, `.json`, `.yaml`, lockfiles),
+  for a sensitive or hidden path (`.env*`, `*secret*`, `*key*`, `.hidden/...`),
+  for an edit that adds no lines, or for a file outside the working directory.
 - **State is the changed file, its added lines, and bounded related source.**
   `file` holds the project-relative path, language and complete body; `change`
-  holds the kind and added lines. `context` holds up to four complete directly
-  related source files, with their relative paths and relation (`imported`, `consumer` or
-  `test`), plus a `partial` flag when discovery or selection was incomplete.
-  Relevant tests take priority, then production consumers, then imports. A sibling
-  test convention also counts as a direct relation, in either direction. Files outside the working directory,
-  ignored files, hidden paths, symlinks, dependency/build folders and
-  sensitive-named paths are excluded. These path checks do not detect a secret
-  embedded in an otherwise ordinary source file. The conversation, session,
-  documentation, configuration, git history and environment never travel.
-  Workflow requests below send only the selected question or task wording.
+  holds the kind and added lines. `context` holds up to `jev.maxRelatedFiles`
+  (default `4`) complete directly related source files, with their relative
+  paths and relation (`imported`, `consumer` or `test`), plus a `partial` flag
+  when discovery or selection was incomplete. TypeScript and JavaScript imports
+  resolve `tsconfig.json` `baseUrl`/`paths` aliases (with JSONC comment and
+  trailing-comma stripping, cached per project). Consumer scanning is opt-in
+  via `jev.scanForConsumers` (default `false` in runtime settings). Relevant
+  tests take priority, then production consumers, then imports. A sibling test
+  convention also counts as a direct relation, in either direction. Files
+  outside the working directory, ignored files, hidden paths, symlinks,
+  dependency/build folders and sensitive-named paths are excluded. These path
+  checks do not detect a secret embedded in an otherwise ordinary source file.
+  The conversation, session, documentation, configuration, git history and
+  environment never travel. Workflow requests below send only the selected
+  question or task wording.
 - **Trigger.** `tool_call` records the added lines, because after a `write` the
   previous content is already gone. `tool_result` reads the resulting body from
   disk and queues a review without waiting for HTTP. A call another extension
@@ -53,9 +64,24 @@ mechanical check can decide.
   the latest review. Completion snapshots are invalidated by source/check
   changes. The existing four-file evidence limit still applies.
 - **Drain before review.** At a completed, quiet `agent_before_settle`, shared
-  guards wait for queued reviews before selecting priorities or consuming
-  notes, regardless of extension load order. The HTTP wait does not request an
-  extra model turn. Standalone Jev also drains at this boundary.
+  guards wait for queued reviews with a bounded timeout (`jev.timeoutMs + 500`
+  and `ctx.signal`) before selecting priorities or pulling notes, regardless of
+  extension load order. The HTTP wait does not request an extra model turn.
+- **Session calibration (opt-in).** When `jev.calibrate` is `true` in
+  `getAgentDir()/sideroom.json`, `extensions/jev/metrics.ts` tracks emitted
+  notes and follow-up edits to the same path; any rule with at least 10 emitted
+  samples and an acceptance rate below 20% is muted for the remainder of the
+  session and shown in the `F10` overlay.
+- **Key rotation recovery.** `keyFingerprint()` hashes the active API key in
+  memory; if an auth halt (`401`/`403`) occurs and the key changes in
+  `TYPESAFE_API_KEY` or `sideroom.json`, the breaker resets automatically.
+  Storing or clearing `jevApiKey` preserves all other settings in `sideroom.json`.
+- **Optional overrides in `getAgentDir()/sideroom.json`.** Zero-config defaults
+  apply when omitted; optional `jev` keys are `endpoint`, `model`, `cutoff`,
+  `gate`, `maxNotes`, `timeoutMs`, `maxRelatedFiles`, `scanForConsumers`, and
+  `calibrate`. The `F10` overlay displays runtime status, key source, active
+  model, session call count, thresholds (`cutoff` / `gate`), and muted
+  calibrated rules.
 - **Escape cuts the request.** Requests combine the run signal and queue
   cancellation with the three-second HTTP timeout. No request starts for an
   aborted run, a missing/changed key or a paused breaker. Cancelled/replaced

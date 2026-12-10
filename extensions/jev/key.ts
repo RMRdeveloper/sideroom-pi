@@ -1,12 +1,15 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import {
+  readRawConfigObject,
+  SIDEROOM_CONFIG_FILE,
+  sideroomConfigPath,
+  updateRawConfigObject,
+} from '../shared/config.ts';
 
 export const JEV_KEY_ENV_VAR = 'TYPESAFE_API_KEY';
-export const SIDEROOM_CONFIG_FILE = 'sideroom.json';
+export { SIDEROOM_CONFIG_FILE };
 
 const JEV_API_KEY_FIELD = 'jevApiKey';
-const OWNER_ONLY_FILE_MODE = 0o600;
-const OWNER_ONLY_DIRECTORY_MODE = 0o700;
 
 export interface JevKeySource {
   readonly key: string;
@@ -14,7 +17,11 @@ export interface JevKeySource {
 }
 
 export function configPathFor(agentDirectory: string): string {
-  return join(agentDirectory, SIDEROOM_CONFIG_FILE);
+  return sideroomConfigPath(agentDirectory);
+}
+
+export function keyFingerprint(apiKey: string): string {
+  return createHash('sha256').update(apiKey).digest('hex');
 }
 
 export function resolveApiKey(
@@ -33,17 +40,7 @@ export function resolveApiKey(
 }
 
 export function readStoredKey(configPath: string): string | undefined {
-  let raw: string;
-  try {
-    raw = readFileSync(configPath, 'utf8');
-  } catch (error) {
-    if (isMissingFile(error)) {
-      return undefined;
-    }
-    throw error;
-  }
-
-  const parsed = parseConfig(raw);
+  const parsed = readRawConfigObject(configPath);
   if (parsed === undefined) {
     return undefined;
   }
@@ -56,37 +53,16 @@ export function readStoredKey(configPath: string): string | undefined {
 }
 
 export function storeApiKey(configPath: string, apiKey: string): void {
-  mkdirSync(dirname(configPath), {
-    recursive: true,
-    mode: OWNER_ONLY_DIRECTORY_MODE,
-  });
-  const payload = `${JSON.stringify({ [JEV_API_KEY_FIELD]: apiKey }, null, 2)}\n`;
-  writeFileSync(configPath, payload, {
-    encoding: 'utf8',
-    mode: OWNER_ONLY_FILE_MODE,
-  });
+  updateRawConfigObject(configPath, (current) => ({
+    ...current,
+    [JEV_API_KEY_FIELD]: apiKey,
+  }));
 }
 
 export function clearStoredKey(configPath: string): void {
-  rmSync(configPath, { force: true });
-}
-
-function parseConfig(raw: string): Record<string, unknown> | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      return undefined;
-    }
-    throw error;
-  }
-  if (typeof parsed !== 'object' || parsed === null) {
-    return undefined;
-  }
-  return parsed as Record<string, unknown>;
-}
-
-function isMissingFile(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+  updateRawConfigObject(configPath, (current) => {
+    const next = { ...current };
+    delete next[JEV_API_KEY_FIELD];
+    return next;
+  });
 }

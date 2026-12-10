@@ -59,13 +59,12 @@ test('keeps the architecture decision contract self-contained', () => {
   );
   const skill = readFileSync(skillPath, 'utf8');
 
-  assert.match(skill, /Assume nothing architectural/);
-  assert.match(skill, /do not march the whole\s+catalog/);
+  assert.match(skill, /No architectural default reaches the code without being asked or read/);
+  assert.match(skill, /A\s+dimension the change does not touch is not asked/);
   assert.match(skill, /Quantify a dimension only when a number would change the decision/);
-  assert.match(skill, /Do not invent a figure/);
-  assert.match(skill, /Out of scope/);
-  assert.match(skill, /maintainable option that can meet known growth needs/);
-  assert.match(skill, /ask for it before\s+recommending an architecture/);
+  assert.match(skill, /Ask for a figure that could flip the choice before\s+recommending one/);
+  assert.match(skill, /out of scope/i);
+  assert.match(skill, /maintainability and\s+known growth over the cheapest first build/);
 });
 
 test('keeps the grill decision classification self-contained', () => {
@@ -75,17 +74,12 @@ test('keeps the grill decision classification self-contained', () => {
   );
   const skill = readFileSync(skillPath, 'utf8');
 
-  assert.match(
-    skill,
-    /materially\s+affects architecture, external dependencies/,
-  );
-  assert.match(
-    skill,
-    /persistence, public contracts, or future change difficulty/,
-  );
-  assert.match(skill, /sustainable quality/);
-  assert.match(skill, /cheapest initial build/);
-  assert.match(skill, /preliminary round before recommending a solution/);
+  assert.match(skill, /project fact/);
+  assert.match(skill, /minor\s+decisions/);
+  assert.match(skill, /architectural/);
+  assert.match(skill, /maintainability and room for known growth/);
+  assert.match(skill, /cheapest\s+first build/);
+  assert.match(skill, /preliminary round/);
 });
 
 test('prepares stringified questions before execute sees native arrays', () => {

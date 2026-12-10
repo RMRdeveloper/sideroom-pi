@@ -6,7 +6,10 @@ import {
   type TodoToolParameters,
 } from '../todo/model.ts';
 import {
+  GATE_RULE_ID,
   JEV_MODEL,
+  JEV_QUESTIONNAIRE_GATE_QUESTION,
+  JEV_TODO_GATE_QUESTION,
   type JevFileState,
   type JevNoulQuestion,
   type JevRequestBody,
@@ -68,15 +71,19 @@ function question(instructions: string, violation: string): JevNoulQuestion {
   };
 }
 
-export function buildAskReview(input: unknown): JevRequestBody | undefined {
+export function buildAskReview(
+  input: unknown,
+  model: string = JEV_MODEL,
+): JevRequestBody | undefined {
   const parsed = parseAskParams(input as AskParams);
   if (!parsed.ok) {
     return undefined;
   }
   const request: JevRequestBody = {
-    model: JEV_MODEL,
+    model,
     state: { kind: 'questionnaire', questions: parsed.questions },
     questions: {
+      [GATE_RULE_ID]: JEV_QUESTIONNAIRE_GATE_QUESTION.question,
       'question-options': question(
         'Do the supplied questions contain overlapping single-selection options or bundle independent decisions so no option can express a reasonable combination? Multiple selections may intentionally overlap. Judge only the question text, not unseen requirements.',
         'The wording visibly prevents a clear independent choice',
@@ -112,10 +119,12 @@ export function buildBoardReview({
   items,
   evidence,
   changedIds,
+  model = JEV_MODEL,
 }: {
   readonly items: readonly TodoItem[];
   readonly evidence: WorkflowEvidence;
   readonly changedIds?: ReadonlySet<string>;
+  readonly model?: string;
 }): JevRequestBody | undefined {
   const newlyCompleted = items.filter(
     (item) =>
@@ -141,9 +150,10 @@ export function buildBoardReview({
     evidence: { files, checks: evidence.checks, partial: evidence.partial },
   };
   const request: JevRequestBody = {
-    model: JEV_MODEL,
+    model,
     state,
     questions: {
+      [GATE_RULE_ID]: JEV_TODO_GATE_QUESTION.question,
       'board-completion': question(
         'Do the newly completed tasks make a concrete claim contradicted by the supplied code changes or check status? Check status concerns only the detected project check in this user turn and becomes stale after a mutation. Missing evidence, unknown/stale checks and partial files do not prove unfinished work. Do not require every task to involve code or tests. Flag only an explicit mismatch, such as claiming checks passed when the observed latest checks failed.',
         'A completed task claims behavior or a check result demonstrably contradicted by visible evidence',

@@ -7,13 +7,18 @@ supported target, the matching complete language guide.
 ## Tool
 
 `extensions/guidelines/index.ts` registers `sideroom_guidelines`. Call it with
-`{ "path": "src/example.ts" }` before editing. The target file need not exist;
-only its extension selects a guide. `execute.ts` reads the complete packaged
-skill and matching guide using `catalog.ts`; unsupported extensions return only
-the general skill. Only missing documents are returned in later calls: a
-second language does not repeat the general skill, and a fully loaded target
-gets a short acknowledgement. Only completed, verified deliveries count; the
-acknowledgement authorizes nothing new. It never reads or writes the target file.
+`{ "path": "src/example.ts" }`, `{ "paths": ["src/a.ts", "cmd/b.go"] }`, and
+optional `{ "force": true }` before editing. The target files need not exist;
+only their extensions select guides. `execute.ts` reads the complete packaged
+skill and matching compact language delta guide(s) using `catalog.ts`;
+unsupported extensions return only the general skill. When `ctx.isProjectTrusted()`
+is `true`, `execute.ts` also appends optional read-only project-local sections
+from `.pi/sideroom/guidelines.md` and `.pi/sideroom/languages/<guide>.md`
+(bounded strictly inside `cwd`). Only missing documents are returned in later
+calls unless `force: true` is passed: a second language does not repeat the
+general skill, and an already-loaded target gets a short acknowledgement. Only
+completed, verified deliveries count; the acknowledgement authorizes nothing
+new. It never reads or writes the target file.
 
 The tool requires Pi 1.2.0 or later and uses `model-only` exposure: nested
 callers cannot load documents and discard them before the agent sees them.
@@ -55,9 +60,11 @@ into the prompt.
   reason listing the required paths until they have been read.
 - Either `sideroom_guidelines` or `read` can satisfy the gate. If both are
   inactive, the block asks the agent to enable one.
-- Loaded documents and pending tool receipts reset on `session_start`,
-  `before_agent_start`, and `session_compact` (a summary may drop the guides
-  from context mid-run).
+- Loaded documents and pending tool receipts reset on `session_start` and
+  `session_compact` (a summary may drop the guides from context mid-run). On
+  `before_agent_start`, optional `guidelines.ttlTurns` in
+  `getAgentDir()/sideroom.json` controls how many runs loaded documents stay
+  warm (default `1`, matching per-run reset).
 
 ## Language map
 
@@ -66,14 +73,15 @@ into the prompt.
 | `.js`, `.jsx`, `.mjs`, `.cjs` | `javascript.md` |
 | `.java` | `java.md` |
 | `.php` | `php-laravel.md` |
-| `.ts`, `.tsx` | `typescript.md` |
-| `.py` | `python.md` |
+| `.ts`, `.tsx`, `.mts`, `.cts` | `typescript.md` |
+| `.py`, `.pyi` | `python.md` |
 | `.go` | `go.md` |
 | `.rs` | `rust.md` |
 | anything else | shared skill table only |
 
-Each guide mirrors all 20 rules from the seed with idiomatic examples. The
-catalog lives in `extensions/guidelines/catalog.ts`.
+`SKILL.md` carries all 20 canonical rules once; each language guide under
+`references/languages/` is a compact delta (`<= 140` lines) with idioms and
+exceptions for that language. The catalog lives in `extensions/guidelines/catalog.ts`.
 
 ## Review steer
 
@@ -98,8 +106,15 @@ when separation would need shared mutable state, excessive parameters, or
 reading both functions. Length is a review signal, never a limit or blocking
 check. This criterion applies only to changes introduced by the run.
 
-- Fires at most once per turn: `steeredThisTurn` is set when the entry is
-  appended, so the continuation the steer starts cannot re-trigger it.
+- Bounded passes per turn: after the first review fires, a corrective edit
+  re-arms the review up to `review.maxPasses` (default `2`, configurable in
+  `getAgentDir()/sideroom.json`). Each code review steer lists the files changed
+  in that pass, surfaces any failed check (`Last check failed: ...`), lists
+  unresolved mechanical notes and rules degraded by the circuit breaker from
+  `sideroom:rules-status`, and carries Jev notes pulled via `pullJevNotes`.
+- Optional verified skip: when `review.skipWhenVerified` is `true` in
+  `sideroom.json`, the detected check is green, and there are no open Jev notes,
+  unresolved mechanical notes, or degraded rules, the review steer is skipped.
 - Successful mutations or semantic notes arm the review; a failed `write`/`edit`
   alone does not. Notes without code changes use an evidence-based question/task
   review, respect user answers, and require checks only if code changes.

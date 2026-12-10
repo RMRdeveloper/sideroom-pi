@@ -365,3 +365,67 @@ test('a shortened additional guide does not authorize that language', async () =
   const reloaded = await gate.load('new.py');
   assert.deepEqual(reloaded.details, { paths: [GUIDELINE_SKILL_PATH, languageGuideFor('new.py')] });
 });
+
+test('respects guidelines.ttlTurns across turns while still resetting on compaction', async () => {
+  const handlers = new Map<string, Handler[]>();
+  let tool: ToolDefinition | undefined;
+  registerGuidelines(
+    {
+      on(name: string, handler: Handler) {
+        handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+      },
+      registerTool(registered: ToolDefinition) {
+        tool = registered;
+      },
+      events: { on() {} },
+      getActiveTools: () => [GUIDELINES_TOOL_NAME, 'edit', 'write'],
+    } as unknown as ExtensionAPI,
+    {
+      loadSettings: () => ({
+        guidelines: { ttlTurns: 2 },
+        review: { maxPasses: 2, skipWhenVerified: false },
+        jev: {
+          endpoint: 'https://api.typesafe.ai/v1/systemone',
+          model: 'jev-latest',
+          cutoff: 0.8,
+          gate: 0.6,
+          maxNotes: 3,
+          timeoutMs: 3000,
+          maxRelatedFiles: 4,
+          scanForConsumers: false,
+          calibrate: false,
+        },
+      }),
+    },
+  );
+  assert.ok(tool);
+  const emit = (name: string, event: unknown = {}) => {
+    let outcome: unknown;
+    for (const handler of handlers.get(name) ?? []) {
+      outcome =
+        handler(event as never, { cwd: '/target-project' } as never) ?? outcome;
+    }
+    return outcome;
+  };
+  const loaded = await tool.execute(
+    'ttl-1',
+    { paths: ['a.ts', 'b.py'] },
+    undefined,
+    undefined,
+    { cwd: '/target-project', isProjectTrusted: () => false } as never,
+  );
+  emit('tool_execution_end', {
+    toolName: GUIDELINES_TOOL_NAME,
+    toolCallId: 'ttl-1',
+    isError: false,
+    result: loaded,
+  });
+  assert.equal(emit('tool_call', { toolName: 'write', input: { path: 'a.ts' } }), undefined);
+  assert.equal(emit('tool_call', { toolName: 'write', input: { path: 'b.py' } }), undefined);
+
+  emit('before_agent_start', { systemPrompt: 'base' });
+  assert.equal(emit('tool_call', { toolName: 'write', input: { path: 'a.ts' } }), undefined);
+
+  emit('before_agent_start', { systemPrompt: 'base' });
+  assert.ok(emit('tool_call', { toolName: 'write', input: { path: 'a.ts' } }));
+});

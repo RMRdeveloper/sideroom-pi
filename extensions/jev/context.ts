@@ -4,7 +4,9 @@ import ignore from 'ignore';
 import { LANGUAGE, languageForPath } from '../rules/catalog.ts';
 import {
   buildFileState,
+  isSensitivePath,
   isTestPath,
+  JEV_MODEL,
   type JevFileState,
   type JevRelatedFile,
   stateFitsBudget,
@@ -15,9 +17,33 @@ const MAX_SCAN_FILES = 1_024;
 const MAX_SCAN_DEPTH = 10;
 const MAX_CANDIDATE_BYTES = 32_000;
 const IGNORE_FILES = ['.gitignore', '.ignore', '.fdignore'] as const;
-const SENSITIVE_NAME =
-  /secret|credential|password|token|private.?key|api.?key|auth.?key|(?:^|[._-])(?:env|private|key)(?:[._-]|$)/iu;
 const SKIP_DIRECTORIES = new Set(['node_modules', 'dist', 'build', 'coverage']);
+
+const RELATIVE_IMPORT_PATTERNS: readonly RegExp[] = [
+  /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:\{[^}]*\}|[^\n;]+)\s*from\s*['"](\.[^'"]+)['"]/gmu,
+  /^[ \t]*import\s*['"](\.[^'"]+)['"]/gmu,
+  /^[ \t]*(?:(?:const|let|var)\s+[\w{} ,]+\s*=\s*)?require\s*\(\s*['"](\.[^'"]+)['"]/gmu,
+];
+
+const SPECIFIER_IMPORT_PATTERNS: readonly RegExp[] = [
+  /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:\{[^}]*\}|[^\n;]+)\s*from\s*['"]([^.'"][^'"]*)['"]/gmu,
+  /^[ \t]*import\s*['"]([^.'"][^'"]*)['"]/gmu,
+  /^[ \t]*(?:(?:const|let|var)\s+[\w{} ,]+\s*=\s*)?require\s*\(\s*['"]([^.'"][^'"]*)['"]/gmu,
+];
+
+export interface PathAlias {
+  readonly prefix: string;
+  readonly suffix: string;
+  readonly wildcard: boolean;
+  readonly targets: readonly string[];
+}
+
+export interface BuildContextOptions {
+  readonly maxRelatedFiles?: number;
+  readonly scanForConsumers?: boolean;
+  readonly model?: string;
+  readonly onWarning?: (message: string) => void;
+}
 
 interface Candidate {
   readonly path: string;
@@ -29,29 +55,123 @@ interface ScanResult {
   readonly partial: boolean;
 }
 
+interface CachedAliases {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly aliases: readonly PathAlias[];
+}
+
+const tsconfigAliasCache = new Map<string, CachedAliases>();
+const warnedTsconfigKeys = new Set<string>();
+
+export function parseTsconfigAliases(raw: string): PathAlias[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripJsonComments(raw));
+  } catch (error) {
+    throw new Error('sideroom: invalid tsconfig.json', { cause: error });
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return [];
+  }
+  const compilerOptions = (parsed as { compilerOptions?: unknown })
+    .compilerOptions;
+  if (
+    typeof compilerOptions !== 'object' ||
+    compilerOptions === null ||
+    Array.isArray(compilerOptions)
+  ) {
+    return [];
+  }
+  const baseUrlRaw = (compilerOptions as { baseUrl?: unknown }).baseUrl;
+  const baseUrl =
+    typeof baseUrlRaw === 'string' && baseUrlRaw.trim() !== ''
+      ? baseUrlRaw.trim()
+      : '.';
+  const pathsRaw = (compilerOptions as { paths?: unknown }).paths;
+  if (
+    typeof pathsRaw !== 'object' ||
+    pathsRaw === null ||
+    Array.isArray(pathsRaw)
+  ) {
+    return [];
+  }
+  const aliases: PathAlias[] = [];
+  for (const [pattern, targetList] of Object.entries(
+    pathsRaw as Record<string, unknown>,
+  )) {
+    if (!Array.isArray(targetList)) {
+      continue;
+    }
+    const targets = targetList
+      .filter(
+        (entry): entry is string =>
+          typeof entry === 'string' && entry.trim() !== '',
+      )
+      .map((entry) => posix.normalize(posix.join(baseUrl, entry.trim())));
+    if (targets.length === 0) {
+      continue;
+    }
+    const starIndex = pattern.indexOf('*');
+    if (starIndex === -1) {
+      aliases.push({ prefix: pattern, suffix: '', wildcard: false, targets });
+    } else if (pattern.indexOf('*', starIndex + 1) === -1) {
+      aliases.push({
+        prefix: pattern.slice(0, starIndex),
+        suffix: pattern.slice(starIndex + 1),
+        wildcard: true,
+        targets,
+      });
+    }
+  }
+  return aliases;
+}
+
 export function buildContextualState(
   cwd: string,
   path: string,
   body: string,
   kind: string,
   lines: Parameters<typeof buildFileState>[3],
+  options: BuildContextOptions = {},
 ): JevFileState | undefined {
+  if (isSensitivePath(path)) {
+    return undefined;
+  }
+  const model = options.model ?? JEV_MODEL;
   const base = buildFileState(path, body, kind, lines);
-  if (!stateFitsBudget(base)) {
+  if (!stateFitsBudget(base, model)) {
     return undefined;
   }
 
-  const scan = scanSourceFiles(cwd, path);
-  const imported = references(path, body);
+  const maxRelatedFiles = options.maxRelatedFiles ?? MAX_RELATED_FILES;
+  const scanForConsumers = options.scanForConsumers ?? true;
+  const root = realpathSync(cwd);
+  const language = languageForPath(path);
+  const aliases =
+    language === LANGUAGE.typescript || language === LANGUAGE.javascript
+      ? readTsconfigAliases(root, options.onWarning)
+      : [];
+  const imported = references(path, body, aliases);
+
+  if (maxRelatedFiles === 0) {
+    const partial = imported.size > 0;
+    const state = buildFileState(path, body, kind, lines, [], partial);
+    return stateFitsBudget(state, model) ? state : undefined;
+  }
+
+  const scan = scanSourceFiles(root, path);
   const related: JevRelatedFile[] = [];
   let partial = scan.partial;
   const matches = scan.candidates
     .flatMap((candidate) => {
       const importedByTarget = matchesReference(imported, candidate.path);
-      const consumesTarget = matchesReference(
-        references(candidate.path, candidate.body),
-        path,
-      );
+      const consumesTarget =
+        scanForConsumers &&
+        matchesReference(
+          references(candidate.path, candidate.body, aliases),
+          path,
+        );
       const companionTest = isCompanionTest(path, candidate.path);
       const testedSource = isCompanionTest(candidate.path, path);
       if (
@@ -82,12 +202,12 @@ export function buildContextualState(
     });
 
   for (const candidate of matches) {
-    if (related.length >= MAX_RELATED_FILES) {
+    if (related.length >= maxRelatedFiles) {
       partial = true;
       break;
     }
     const next = [...related, candidate];
-    if (!stateFitsBudget(buildFileState(path, body, kind, lines, next))) {
+    if (!stateFitsBudget(buildFileState(path, body, kind, lines, next), model)) {
       partial = true;
       continue;
     }
@@ -103,17 +223,120 @@ export function buildContextualState(
   }
   while (
     related.length > 0 &&
-    !stateFitsBudget(buildFileState(path, body, kind, lines, related, partial))
+    !stateFitsBudget(
+      buildFileState(path, body, kind, lines, related, partial),
+      model,
+    )
   ) {
     related.pop();
     partial = true;
   }
   const state = buildFileState(path, body, kind, lines, related, partial);
-  return stateFitsBudget(state) ? state : undefined;
+  return stateFitsBudget(state, model) ? state : undefined;
 }
 
-function scanSourceFiles(cwd: string, editedPath: string): ScanResult {
-  const root = realpathSync(cwd);
+function readTsconfigAliases(
+  root: string,
+  onWarning?: (message: string) => void,
+): readonly PathAlias[] {
+  const tsconfigPath = join(root, 'tsconfig.json');
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(tsconfigPath);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      tsconfigAliasCache.delete(root);
+      return [];
+    }
+    throw error;
+  }
+  if (!stats.isFile() || stats.size > MAX_CANDIDATE_BYTES) {
+    return [];
+  }
+  const cached = tsconfigAliasCache.get(root);
+  if (
+    cached !== undefined &&
+    cached.mtimeMs === stats.mtimeMs &&
+    cached.size === stats.size
+  ) {
+    return cached.aliases;
+  }
+  try {
+    const aliases = parseTsconfigAliases(readFileSync(tsconfigPath, 'utf8'));
+    tsconfigAliasCache.set(root, {
+      mtimeMs: stats.mtimeMs,
+      size: stats.size,
+      aliases,
+    });
+    return aliases;
+  } catch {
+    tsconfigAliasCache.set(root, {
+      mtimeMs: stats.mtimeMs,
+      size: stats.size,
+      aliases: [],
+    });
+    const warningKey = `${root}:${String(stats.mtimeMs)}:${String(stats.size)}`;
+    if (!warnedTsconfigKeys.has(warningKey)) {
+      warnedTsconfigKeys.add(warningKey);
+      onWarning?.('Invalid tsconfig.json; skipping TypeScript path aliases.');
+    }
+    return [];
+  }
+}
+
+function stripJsonComments(text: string): string {
+  let output = '';
+  let inString = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    const next = text[index + 1];
+    if (inLineComment) {
+      if (character === '\n') {
+        inLineComment = false;
+        output += character;
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (character === '*' && next === '/') {
+        inBlockComment = false;
+        index += 1;
+      }
+      continue;
+    }
+    if (inString) {
+      output += character;
+      if (character === '\\' && next !== undefined) {
+        output += next;
+        index += 1;
+      } else if (character === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (character === '"') {
+      inString = true;
+      output += character;
+      continue;
+    }
+    if (character === '/' && next === '/') {
+      inLineComment = true;
+      index += 1;
+      continue;
+    }
+    if (character === '/' && next === '*') {
+      inBlockComment = true;
+      index += 1;
+      continue;
+    }
+    output += character;
+  }
+  return output.replace(/,\s*([}\]])/gu, '$1');
+}
+
+function scanSourceFiles(root: string, editedPath: string): ScanResult {
   const candidates: Candidate[] = [];
   let visited = 0;
   let partial = false;
@@ -139,7 +362,7 @@ function scanSourceFiles(cwd: string, editedPath: string): ScanResult {
       }
       const absolute = join(directory, entry.name);
       const path = relative(root, absolute).split(sep).join('/');
-      if (entry.name.startsWith('.') || SENSITIVE_NAME.test(entry.name)) {
+      if (isSensitivePath(path)) {
         continue;
       }
       if (entry.isDirectory()) {
@@ -212,17 +435,49 @@ function modulePath(path: string): string {
     : withoutExtension;
 }
 
-function references(path: string, body: string): Set<string> {
+function resolveAliasedSpecifier(
+  specifier: string,
+  aliases: readonly PathAlias[],
+): string[] {
+  const resolved: string[] = [];
+  for (const alias of aliases) {
+    if (!alias.wildcard) {
+      if (specifier === alias.prefix) {
+        for (const target of alias.targets) {
+          resolved.push(modulePath(posix.normalize(target)));
+        }
+      }
+      continue;
+    }
+    if (
+      specifier.length >= alias.prefix.length + alias.suffix.length &&
+      specifier.startsWith(alias.prefix) &&
+      specifier.endsWith(alias.suffix)
+    ) {
+      const captured = specifier.slice(
+        alias.prefix.length,
+        specifier.length - alias.suffix.length,
+      );
+      for (const target of alias.targets) {
+        resolved.push(
+          modulePath(posix.normalize(target.replace('*', captured))),
+        );
+      }
+    }
+  }
+  return resolved;
+}
+
+function references(
+  path: string,
+  body: string,
+  aliases: readonly PathAlias[] = [],
+): Set<string> {
   const names = new Set<string>();
   const language = languageForPath(path);
   const code = body.replace(/\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*$/gmu, '');
   if (language === LANGUAGE.typescript || language === LANGUAGE.javascript) {
-    const imports = [
-      /^[ \t]*(?:import|export)\s+(?:\{[^}]*\}|[^\n;]+)\s*from\s*['"](\.[^'"]+)['"]/gmu,
-      /^[ \t]*import\s*['"](\.[^'"]+)['"]/gmu,
-      /^[ \t]*(?:(?:const|let|var)\s+[\w{} ,]+\s*=\s*)?require\s*\(\s*['"](\.[^'"]+)['"]/gmu,
-    ];
-    for (const pattern of imports) {
+    for (const pattern of RELATIVE_IMPORT_PATTERNS) {
       for (const match of code.matchAll(pattern)) {
         const specifier = match[1];
         if (specifier) {
@@ -231,6 +486,18 @@ function references(path: string, body: string): Set<string> {
               posix.normalize(posix.join(posix.dirname(path), specifier)),
             ),
           );
+        }
+      }
+    }
+    if (aliases.length > 0) {
+      for (const pattern of SPECIFIER_IMPORT_PATTERNS) {
+        for (const match of code.matchAll(pattern)) {
+          const specifier = match[1];
+          if (specifier) {
+            for (const target of resolveAliasedSpecifier(specifier, aliases)) {
+              names.add(target);
+            }
+          }
         }
       }
     }

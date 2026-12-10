@@ -47,6 +47,16 @@ test('addedLines reports inserted lines at their new positions', () => {
   assert.deepEqual(lines, [{ line: 2, text: 'inserted();' }]);
 });
 
+test('addedLines normalizes CRLF line endings and recognizes mts, cts, and pyi', () => {
+  assert.deepEqual(
+    addedLines('first();\r\n', 'first();\r\nsecond();\r\n'),
+    [{ line: 2, text: 'second();' }],
+  );
+  assert.equal(languageForPath('src/config.mts'), 'typescript');
+  assert.equal(languageForPath('src/config.cts'), 'typescript');
+  assert.equal(languageForPath('src/types.pyi'), 'python');
+});
+
 test('flags a braceless conditional as blocking', () => {
   const violations = evaluate(
     'src/user.ts',

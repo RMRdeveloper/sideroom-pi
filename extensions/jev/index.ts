@@ -3,7 +3,8 @@ import {
   type ExtensionContext,
   getAgentDir,
 } from '@earendil-works/pi-coding-agent';
-import { createFetchTransport } from './client.ts';
+import { loadSideroomSettings } from '../shared/config.ts';
+import { createFetchTransport, type JevTransport } from './client.ts';
 import {
   createJevGuardState,
   guardStatus,
@@ -12,6 +13,7 @@ import {
   registerJevGuard,
   resetJevGuard,
   resetJevSession,
+  syncKeyFingerprint,
 } from './guard.ts';
 import {
   clearStoredKey,
@@ -31,9 +33,12 @@ export default function registerJev(pi: ExtensionAPI): void {
   const guardState = createJevGuardState();
 
   const readKey = () => resolveApiKey(process.env, configPath);
+  const readSettings = () => loadSideroomSettings(configPath);
 
   const currentStatus = (): JevStatus => {
-    if (readKey() === undefined) {
+    const key = readKey()?.key;
+    syncKeyFingerprint(guardState, key);
+    if (key === undefined) {
       return JEV_STATUS.noKey;
     }
     return guardStatus(guardState);
@@ -44,6 +49,11 @@ export default function registerJev(pi: ExtensionAPI): void {
       JEV_STATUS_KEY,
       statusLabel(status, guardState.lastModel, guardState.calls),
     );
+  };
+
+  const transport: JevTransport = (request) => {
+    const { endpoint, timeoutMs } = readSettings().jev;
+    return createFetchTransport({ endpoint, timeoutMs })(request);
   };
 
   const keyController = createJevKeyController({
@@ -58,6 +68,18 @@ export default function registerJev(pi: ExtensionAPI): void {
     },
     origin: () => readKey()?.origin,
     usage: () => guardState.calls,
+    status: () => currentStatus(),
+    model: () => guardState.lastModel ?? readSettings().jev.model,
+    thresholds: () => {
+      const { cutoff, gate } = readSettings().jev;
+      return { cutoff, gate };
+    },
+    mutedRules: () => {
+      if (!readSettings().jev.calibrate) {
+        return [];
+      }
+      return [...guardState.metrics.muted()].sort();
+    },
     refresh: (ctx) => {
       publish(currentStatus(), ctx);
     },
@@ -65,7 +87,8 @@ export default function registerJev(pi: ExtensionAPI): void {
 
   registerJevGuard(pi, guardState, {
     apiKey: () => readKey()?.key,
-    transport: createFetchTransport(),
+    transport,
+    loadSettings: readSettings,
     report: (status, ctx) => {
       publish(status, ctx);
     },

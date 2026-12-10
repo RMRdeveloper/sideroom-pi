@@ -233,3 +233,106 @@ test('names the file when the Makefile cannot be read', () => {
     );
   });
 });
+
+test('ascends to a monorepo lockfile and stops at .git boundaries', () => {
+  withDir((dir) => {
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), '');
+    const child = join(dir, 'packages/web');
+    mkdirSync(child, { recursive: true });
+    writeFileSync(
+      join(child, 'package.json'),
+      JSON.stringify({ scripts: { check: 'eslint .' } }),
+    );
+    assert.equal(detectCheckCommand(child)?.display, 'pnpm run check');
+  });
+});
+
+test('matches equivalent package manager and pytest command forms', () => {
+  assert.equal(
+    commandMatches('npm test', {
+      executable: 'npm',
+      args: ['run', 'test'],
+      display: 'npm run test',
+    }),
+    true,
+  );
+  assert.equal(
+    commandMatches('bun test', {
+      executable: 'bun',
+      args: ['run', 'test'],
+      display: 'bun run test',
+    }),
+    true,
+  );
+  assert.equal(
+    commandMatches('pnpm check', {
+      executable: 'pnpm',
+      args: ['run', 'check'],
+      display: 'pnpm run check',
+    }),
+    true,
+  );
+  assert.equal(
+    commandMatches('yarn run test', {
+      executable: 'yarn',
+      args: ['test'],
+      display: 'yarn test',
+    }),
+    true,
+  );
+  for (const equivalent of [
+    'pytest',
+    'uv run pytest',
+    'uv run pytest -q',
+    'poetry run pytest',
+    'poetry run pytest -q',
+  ]) {
+    assert.equal(
+      commandMatches(equivalent, {
+        executable: 'pytest',
+        args: ['-q'],
+        display: 'pytest -q',
+      }),
+      true,
+      equivalent,
+    );
+  }
+});
+
+test('detects composer, maven, gradle, pytest.ini, strips BOM, and surfaces invalid composer.json', () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, 'package.json'),
+      `\uFEFF${JSON.stringify({ scripts: { check: 'true' } })}`,
+    );
+    assert.equal(detectCheckCommand(dir)?.display, 'npm run check');
+  });
+  withDir((dir) => {
+    writeFileSync(join(dir, 'pytest.ini'), '');
+    assert.equal(detectCheckCommand(dir)?.display, 'pytest -q');
+    assert.equal(hasTestSetup(dir), true);
+  });
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, 'composer.json'),
+      JSON.stringify({ scripts: { test: 'phpunit' } }),
+    );
+    assert.equal(detectCheckCommand(dir)?.display, 'composer test');
+    assert.equal(hasTestSetup(dir), true);
+  });
+  withDir((dir) => {
+    writeFileSync(join(dir, 'composer.json'), '{');
+    assert.throws(() => detectCheckCommand(dir), /Failed to read scripts/);
+  });
+  withDir((dir) => {
+    writeFileSync(join(dir, 'pom.xml'), '<project/>');
+    assert.equal(detectCheckCommand(dir)?.display, 'mvn test');
+    assert.equal(hasTestSetup(dir), true);
+  });
+  withDir((dir) => {
+    writeFileSync(join(dir, 'build.gradle.kts'), '');
+    assert.equal(detectCheckCommand(dir)?.display, 'gradle test');
+    writeFileSync(join(dir, 'gradlew'), '');
+    assert.equal(detectCheckCommand(dir)?.display, './gradlew test');
+  });
+});

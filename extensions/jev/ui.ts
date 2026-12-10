@@ -29,6 +29,11 @@ const STATUS_LABEL: Readonly<Record<JevStatus, string>> = {
   [JEV_STATUS.unavailable]: 'jev: unreachable',
 };
 
+export interface JevThresholds {
+  readonly cutoff: number;
+  readonly gate: number;
+}
+
 export interface JevKeyActions {
   readonly store: (apiKey: string) => void;
   readonly clear: () => void;
@@ -36,6 +41,10 @@ export interface JevKeyActions {
   readonly origin: () => JevKeySource['origin'] | undefined;
   readonly usage: () => number;
   readonly refresh: (ctx: ExtensionContext) => void;
+  readonly status?: () => JevStatus;
+  readonly model?: () => string;
+  readonly thresholds?: () => JevThresholds;
+  readonly mutedRules?: () => readonly string[];
 }
 
 export interface JevKeyController {
@@ -161,6 +170,40 @@ export class JevKeyOverlay implements Component {
     const line = (text: string) => truncateToWidth(text, innerWidth, '…', true);
     const row = (text: string) => `${border('│')}${line(text)}${border('│')}`;
 
+    const diagnosticRows: string[] = [];
+    const currentStatus = this.actions.status?.();
+    if (currentStatus !== undefined) {
+      diagnosticRows.push(
+        row(this.theme.fg('dim', ` status: ${STATUS_LABEL[currentStatus]}`)),
+      );
+    }
+    const model = this.actions.model?.();
+    if (model !== undefined) {
+      diagnosticRows.push(row(this.theme.fg('dim', ` model: ${model}`)));
+    }
+    const thresholds = this.actions.thresholds?.();
+    if (thresholds !== undefined) {
+      diagnosticRows.push(
+        row(
+          this.theme.fg(
+            'dim',
+            ` thresholds: cutoff ${thresholds.cutoff.toFixed(2)} · gate ${thresholds.gate.toFixed(2)}`,
+          ),
+        ),
+      );
+    }
+    const mutedRules = this.actions.mutedRules?.() ?? [];
+    if (mutedRules.length > 0) {
+      diagnosticRows.push(
+        row(
+          this.theme.fg(
+            'dim',
+            ` muted (calibrated): ${mutedRules.join(', ')}`,
+          ),
+        ),
+      );
+    }
+
     const lines = [
       border(`╭${'─'.repeat(innerWidth)}╮`),
       row(this.theme.fg('accent', this.theme.bold(' Jev API key '))),
@@ -173,6 +216,7 @@ export class JevKeyOverlay implements Component {
           ` calls this session: ${String(this.actions.usage())}`,
         ),
       ),
+      ...diagnosticRows,
       border(`├${'─'.repeat(innerWidth)}┤`),
       row(
         this.theme.fg(

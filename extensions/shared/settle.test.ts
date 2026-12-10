@@ -345,6 +345,12 @@ for (const order of ORDERS) {
     assert.match(run.contents.join('\n'), /Reuse that result if this review changes no files/);
     assert.deepEqual(await run.settle(), []);
     run.mutate();
+    assert.deepEqual(await run.settle(), [REVIEW_STEER_TYPE]);
+    assert.doesNotMatch(
+      run.contents.at(-1) ?? '',
+      /passed after the latest successful file mutation/,
+    );
+    run.mutate();
     assert.deepEqual(await run.settle(), []);
   });
 }

@@ -8,12 +8,17 @@ import {
   buildRequestBody,
   findingKey,
   formatFindings,
+  formatJevNotes,
+  GATE_RULE_ID,
   isReviewablePath,
+  isSensitivePath,
+  JEV_GATE_CUTOFF,
   JEV_MODEL,
   JEV_RULES,
   MAX_STATE_BYTES,
   parseEnvelope,
   readFindings,
+  readGate,
   stateFitsBudget,
   VIOLATION_PROBABILITY,
 } from './model.ts';
@@ -308,4 +313,111 @@ test('rejects impossible probabilities and unasked workflow answers', () => {
     readFindings({ model: undefined, answers }, new Set(['board-completion'])),
     [{ ruleId: 'board-completion', probability: 0.99 }],
   );
+});
+
+test('always includes the global review gate and suppresses findings when it stays below threshold', () => {
+  const state = buildFileState('src/example.ts', 'const a = 1;\n', 'edit', []);
+  const body = buildRequestBody(state, 'jev-custom');
+  assert.equal(body.model, 'jev-custom');
+  assert.ok(body.questions[GATE_RULE_ID]);
+  const asked = new Set(Object.keys(body.questions));
+
+  assert.equal(
+    readGate({ model: undefined, answers: { [GATE_RULE_ID]: { noul: 0.72 } } }),
+    0.72,
+  );
+  assert.equal(
+    readGate({ model: undefined, answers: { [GATE_RULE_ID]: { noul: 1.5 } } }),
+    undefined,
+  );
+
+  assert.deepEqual(
+    readFindings(
+      {
+        model: undefined,
+        answers: {
+          [GATE_RULE_ID]: { noul: JEV_GATE_CUTOFF - 0.01 },
+          'guard-clauses': { noul: 0.99 },
+        },
+      },
+      asked,
+    ),
+    [],
+  );
+
+  assert.deepEqual(
+    readFindings(
+      {
+        model: undefined,
+        answers: { 'guard-clauses': { noul: 0.99 } },
+      },
+      asked,
+    ),
+    [],
+  );
+
+  assert.deepEqual(
+    readFindings(
+      {
+        model: undefined,
+        answers: {
+          [GATE_RULE_ID]: { noul: JEV_GATE_CUTOFF },
+          'fail-fast': { noul: 0.85 },
+          'guard-clauses': { noul: 0.95 },
+        },
+      },
+      asked,
+    ),
+    [
+      { ruleId: 'guard-clauses', probability: 0.95 },
+      { ruleId: 'fail-fast', probability: 0.85 },
+    ],
+  );
+});
+
+test('supports custom cutoff and gate thresholds in readFindings', () => {
+  const asked = new Set([GATE_RULE_ID, 'guard-clauses']);
+  const envelope = {
+    model: undefined,
+    answers: {
+      [GATE_RULE_ID]: { noul: 0.5 },
+      'guard-clauses': { noul: 0.7 },
+    },
+  };
+  assert.deepEqual(readFindings(envelope, asked), []);
+  assert.deepEqual(
+    readFindings(envelope, asked, { cutoff: 0.7, gate: 0.5 }),
+    [{ ruleId: 'guard-clauses', probability: 0.7 }],
+  );
+});
+
+test('skips sensitive and hidden paths even when their extension is reviewable', () => {
+  assert.equal(isSensitivePath('.env.ts'), true);
+  assert.equal(isSensitivePath('src/secrets/keys.ts'), true);
+  assert.equal(isSensitivePath('.hidden/app.ts'), true);
+  assert.equal(isSensitivePath('src/api_key.ts'), true);
+  assert.equal(isSensitivePath('src/orders/checkout.ts'), false);
+  assert.equal(isReviewablePath('src/secret.ts'), false);
+  assert.equal(isReviewablePath('.hidden/app.ts'), false);
+});
+
+test('formats batched advisory notes with model and framing', () => {
+  const rendered = formatJevNotes([
+    {
+      path: 'src/a.ts',
+      ruleId: 'guard-clauses',
+      probability: 0.94,
+      model: 'jev-1.13.0',
+    },
+    {
+      path: 'src/b.ts',
+      ruleId: 'fail-fast',
+      probability: 0.82,
+      model: 'jev-1.13.0',
+    },
+  ]);
+  assert.match(rendered, /model jev-1\.13\.0, advisory, never a gate/);
+  assert.match(rendered, /`src\/a\.ts` \[guard-clauses\] p=0\.94/);
+  assert.match(rendered, /`src\/b\.ts` \[fail-fast\] p=0\.82/);
+  assert.match(rendered, /classifier over the changed code/);
 });

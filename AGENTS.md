@@ -47,17 +47,29 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
   `extensions/modified-files/ui.ts` owns the compact and extended displays.
 - `extensions/guidelines/index.ts` registers `sideroom_guidelines` and composes
   the reminder, read gate, and review steer; it appends a short write/edit
-  reminder and resets both read and review state on `session_start`.
-- `extensions/guidelines/execute.ts` loads complete packaged documents;
-  `catalog.ts` owns their paths and shared language selection; `guard.ts`
-  accepts complete final tool deliveries or full reads and blocks missing
-  documents. The tool sends only missing complete documents within a run and
-  acknowledges an already loaded target without repeating the text. The tool
-  is `model-only`, requiring Pi 1.2.0 or later.
+  reminder, reads optional settings from `getAgentDir()/sideroom.json`, and
+  resets both read and review state on `session_start`.
+- `extensions/guidelines/execute.ts` loads complete packaged documents and, when
+  `ctx.isProjectTrusted()` is `true`, appends read-only `.pi/sideroom/guidelines.md`
+  and `.pi/sideroom/languages/<guide>.md` overlays; `catalog.ts` owns packaged
+  paths and shared language selection (including `.mts`, `.cts`, `.pyi`);
+  `guard.ts` accepts complete final tool deliveries or full reads, honors
+  optional `guidelines.ttlTurns`, and blocks missing documents. The tool
+  accepts `path`, `paths`, and `force`, sends only missing complete documents
+  within a run unless `force: true`, and acknowledges already-loaded targets.
+  The tool is `model-only`, requiring Pi 1.2.0 or later.
 - `extensions/guidelines/prompt.ts` owns the reminder text and idempotent append.
 - `extensions/guidelines/review.ts` owns the end-of-turn review steer: arms on a
-  successful `write`/`edit`, fires once on `agent_before_settle`, and resets on
-  idle interactive `input` and `session_start`.
+  successful `write`/`edit`, re-arms for bounded follow-up passes up to
+  `review.maxPasses` (default 2), optionally skips when verified via
+  `review.skipWhenVerified`, surfaces changed files, failed checks, unresolved
+  mechanical notes, degraded rules, and pulled Jev notes on `agent_before_settle`,
+  and resets on idle interactive `input` and `session_start`.
+- `extensions/shared/config.ts` owns zero-config defaults and optional validated
+  overrides from `getAgentDir()/sideroom.json` (`guidelines`, `review`, `jev`)
+  plus key-preserving config updates.
+- `extensions/shared/rules-status.ts` exposes `sideroom:rules-status`
+  (`degradedRules` and per-file `openNotes`) through Pi's synchronous event bus.
 - `extensions/shared/settle.ts` owns coordination of end-of-run review and style
   continuations and their supplements: stage priority through Pi's synchronous event bus, when a settle boundary accepts a steer, how to
   append a hidden steer without dropping another handler's entries, and which
@@ -69,37 +81,52 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
   `extensions/monorepo-skills/prompt.ts` owns the static location-preference
   note.
 - `extensions/jev/index.ts` composes the optional Jev review: it resolves the
-  key, and registers the guard, the `F10` capture screen, and the footer
-  status. The guard counts the calls made in the active session; the footer and
-  the capture screen show that count.
-- `extensions/jev/client.ts` owns the single call to the Jev endpoint, the
-  status-to-failure map, and the injectable transport; `extensions/jev/model.ts`
-  owns the wire shapes, evidence-based questions, byte budget, cutoff, and note text;
+  key and `sideroom.json` overrides, and registers the guard, the `F10` capture
+  and status overlay, and the footer status. The guard counts the calls made in
+  the active session; the footer and the overlay show that count alongside
+  runtime status, active model, thresholds, and calibrated muted rules.
+- `extensions/jev/client.ts` owns the single call to the Jev endpoint, custom
+  endpoint/timeout options, the status-to-failure map, and the injectable
+  transport; `extensions/jev/model.ts` owns the wire shapes, global
+  `would-reject` review gate, evidence-based questions, probability sorting,
+  sensitive-path filtering, byte budget, cutoff, and note text;
   `extensions/jev/workflow.ts` owns validated questionnaire and completion
-  requests and bounded per-turn evidence; `extensions/jev/context.ts` owns bounded, ignore-aware related-source selection;
-  `extensions/jev/key.ts` owns environment-first key resolution and the
-  owner-only config file; `extensions/jev/guard.ts` owns the events, the
-  filters, dedup, the circuit breaker, the rate-limit pause, the session call
-  count, and the fail-open paths; `extensions/jev/ui.ts` owns the masked
-  capture screen and the footer labels.
+  requests (with gate questions) and bounded per-turn evidence;
+  `extensions/jev/context.ts` owns bounded, ignore-aware related-source
+  selection and `tsconfig.json` (JSONC) alias resolution;
+  `extensions/jev/key.ts` owns environment-first key resolution, SHA-256
+  fingerprinting, and key-preserving updates to `sideroom.json`;
+  `extensions/jev/metrics.ts` owns opt-in session calibration tracking;
+  `extensions/jev/guard.ts` owns the events, the filters, dedup, buffered
+  per-file note delivery, auth key-rotation recovery, the circuit breaker, the
+  rate-limit pause, the session call count, and the fail-open paths;
+  `extensions/jev/ui.ts` owns the masked capture/status overlay and footer labels.
 - `extensions/jev/queue.ts` owns one active HTTP review, the bounded backlog,
-  replacement/cancellation, and draining before the settle review.
+  replacement/cancellation, and bounded timeout/abort draining before settle.
 - `extensions/shared/check-status.ts` exposes done's observed check
   result to review through Pi's synchronous event bus.
 - `scripts/lint/config.mjs` builds the shared ESLint rules used by root and site
   configs; both install their own lint dependencies.
-- `extensions/shared/review-note.ts` owns the `sideroom:review-note` event Jev
-  emits and the guidelines review collects.
-- `extensions/rules/index.ts` composes the guidelines rule gate;
-  `extensions/rules/catalog.ts` owns rule severities and language detection;
-  `extensions/rules/model.ts` owns added-line diffing and result formatting;
+- `scripts/check-skills.mjs` validates all packaged skills (frontmatter,
+  language-guide line cap, Pi loader zero-diagnostic discovery) as part of
+  `npm run check`.
+- `extensions/shared/review-note.ts` owns both the `sideroom:review-note` event
+  and the synchronous pull channel (`registerJevNotesChannel` / `pullJevNotes`)
+  connecting Jev and the guidelines review.
+- `extensions/rules/index.ts` composes the guidelines rule gate and publishes
+  `sideroom:rules-status`;
+  `extensions/rules/catalog.ts` owns rule severities, labels, and language detection;
+  `extensions/rules/model.ts` owns positional LCS added-line diffing (with
+  fallback bound and CRLF support) and result formatting;
   `extensions/rules/checks.ts` owns the per-rule detectors;
-  `extensions/rules/guard.ts` owns blocking, warning notes, and the circuit
-  breaker.
+  `extensions/rules/guard.ts` owns blocking, warning notes, per-rule circuit
+  breaker state, and per-file open-note tracking.
 - `extensions/done/index.ts` composes passive check observation;
-  `extensions/done/detect.ts` owns per-ecosystem check-command detection;
-  `extensions/done/guard.ts` observes results and contributes coverage notices
-  only to existing settle continuations.
+  `extensions/done/detect.ts` owns per-ecosystem check-command detection
+  (including monorepo lockfile ascent, equivalent package-manager/pytest forms,
+  Composer, Maven, Gradle, and `pytest.ini`);
+  `extensions/done/guard.ts` observes `bash` and `powershell` results and
+  contributes coverage notices only to existing settle continuations.
 - `extensions/persona/index.ts` composes the single built-in voice and the
   footer's per-run counts; `extensions/persona/catalog.ts` owns the voice rules and hard
   prohibitions, `extensions/persona/checks.ts` owns the detectors,
@@ -164,13 +191,15 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
   and `thresholds.break` at `null` because a 100% gate would fail on equivalent
   mutants. `CONTRIBUTING.md` owns the command, the measurement that justifies
   `tap` over the bundled `command` runner, and the list of equivalents.
-- `skills/sideroom-guidelines/SKILL.md` owns the Do/Don't table and language map;
-  `skills/sideroom-guidelines/references/languages/` owns complete per-language guides.
-- `skills/sideroom-persona/SKILL.md` owns the persona Do/Don't table, the
-  plain-language bar, the scope that includes tool-written text, the
-  fixed-message rule, and the enforcement boundaries.
+- `skills/sideroom-guidelines/SKILL.md` owns the 20 canonical rules and language
+  map (marked `disable-model-invocation: true`, loaded via `sideroom_guidelines`);
+  `skills/sideroom-guidelines/references/languages/` owns compact per-language
+  delta guides (`<= 140` lines each).
+- `skills/sideroom-persona/SKILL.md` owns the persona voice rules, plain-language
+  bar, scope covering tool-written text, and enforcement boundaries.
 - `extensions/persona/execute.ts` returns that complete packaged guide;
-  `extensions/shared/skills.test.ts` checks packaged discovery with Pi's loader.
+  `extensions/shared/skills.test.ts` and `scripts/check-skills.mjs` check
+  packaged discovery with Pi's loader across all 13 skills.
 - `docs/skills.md` owns skill selection boundaries and manual behavior checks.
 - `skills/sideroom-user-stories/SKILL.md` owns story drafting, review, and
   splitting; its references own templates and acceptance review. Drafting
@@ -178,9 +207,14 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
 - `skills/sideroom-visual-setup/SKILL.md` owns the requested compiler-context setup
   workflow, portable runtime paths, and browser verification. It reuses the
   configuration plan from `sideroom_visual_setup` without duplicating compiler code.
-- `skills/sideroom-codebase-design/SKILL.md` owns codebase improvement reviews,
-  module design, and incremental migration; `references/growth.md` assesses
-  behavior, team, and workload growth without graphic reports.
+- `skills/sideroom-codebase-design/SKILL.md` owns module design and deepening
+  (`references/deepening.md`, `references/design-it-twice.md`).
+- `skills/sideroom-improve-architecture/SKILL.md` owns codebase architecture
+  audits and growth assessments (`references/growth.md`, marked
+  `disable-model-invocation: true` for explicit `/skill:sideroom-improve-architecture`).
+- `skills/sideroom-debug/SKILL.md`, `skills/sideroom-review/SKILL.md`, and
+  `skills/sideroom-test-design/SKILL.md` own systematic debugging, structured
+  code review, and test design workflows.
 
 - `site/astro.config.mjs` fixes the origin and the base path of the GitHub
   Pages project page; `site/src/lib/urls.ts` derives every absolute address and

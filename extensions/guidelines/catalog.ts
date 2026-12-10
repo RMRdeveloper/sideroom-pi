@@ -8,6 +8,8 @@ const LANGUAGE_GUIDE_DIRECTORY = join(
 );
 
 export const GUIDELINES_TOOL_NAME = 'sideroom_guidelines';
+export const LOCAL_GUIDELINES_PATH = '.pi/sideroom/guidelines.md';
+export const LOCAL_LANGUAGES_DIR = '.pi/sideroom/languages';
 
 export const GUIDELINE_SKILL_PATH = join(
   PACKAGE_ROOT,
@@ -25,9 +27,9 @@ export const LANGUAGE_GUIDES: readonly LanguageGuide[] = [
   languageGuide('java.md', ['.java']),
   languageGuide('javascript.md', ['.js', '.jsx', '.mjs', '.cjs']),
   languageGuide('php-laravel.md', ['.php']),
-  languageGuide('python.md', ['.py']),
+  languageGuide('python.md', ['.py', '.pyi']),
   languageGuide('rust.md', ['.rs']),
-  languageGuide('typescript.md', ['.ts', '.tsx']),
+  languageGuide('typescript.md', ['.ts', '.tsx', '.mts', '.cts']),
 ];
 
 export const LANGUAGE_GUIDE_FILES: readonly string[] = LANGUAGE_GUIDES.map(
@@ -38,11 +40,17 @@ export const LANGUAGE_TARGET_LABELS: readonly string[] = LANGUAGE_GUIDES.map(
   ({ extensions }) => extensions.join('/'),
 );
 
-export function languageGuideFor(path: string): string | undefined {
+export function languageGuideEntryFor(
+  path: string,
+): LanguageGuide | undefined {
   const normalizedPath = path.replaceAll('\\', '/').toLowerCase();
   return LANGUAGE_GUIDES.find(({ extensions }) =>
     extensions.some((extension) => normalizedPath.endsWith(extension)),
-  )?.path;
+  );
+}
+
+export function languageGuideFor(path: string): string | undefined {
+  return languageGuideEntryFor(path)?.path;
 }
 
 function languageGuide(
