@@ -336,6 +336,44 @@ test('reports the scope of an empty search instead of claiming absence', async (
   });
 });
 
+test('reports when one file has more matches than it shows', async () => {
+  await withProject(async (root) => {
+    await writeFile(
+      join(root, 'many.ts'),
+      Array.from({ length: 8 }, () => 'const target = 1;').join('\n'),
+    );
+    const reader = await createResearchReader(root);
+
+    const found = await reader.grep({ path: '.', text: 'target' });
+
+    const matched = found
+      .split('\n')
+      .filter((line) => line.includes(': const target = 1;'));
+    assert.equal(matched.length, 5);
+    assert.match(found, /only the first 5 matches in this file are shown/u);
+  });
+});
+
+test('stops at the overall match cap and says so', async () => {
+  await withProject(async (root) => {
+    for (let index = 0; index < 12; index += 1) {
+      await writeFile(
+        join(root, `f${String(index)}.ts`),
+        'const target = 1;\n'.repeat(5),
+      );
+    }
+    const reader = await createResearchReader(root);
+
+    const found = await reader.grep({ path: '.', text: 'target' });
+
+    const matched = found
+      .split('\n')
+      .filter((line) => line.includes(': const target = 1;'));
+    assert.equal(matched.length, 50);
+    assert.match(found, /Stopped after .* files or 50 matches/u);
+  });
+});
+
 test('rejects an empty or oversized search text', async () => {
   await withProject(async (root) => {
     const reader = await createResearchReader(root);

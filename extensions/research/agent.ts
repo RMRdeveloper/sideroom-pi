@@ -6,7 +6,7 @@ import { Type } from 'typebox';
 import { CONTEXT_FINALIZATION, shouldFinishResearch } from './context.ts';
 import { researchGit } from './git.ts';
 import { ResearchReportSchema } from './model.ts';
-import { createResearchReader, type ResearchReaderOptions } from './reader.ts';
+import { createResearchReader, MAX_GREP_SEARCH_CHARS, type ResearchReaderOptions } from './reader.ts';
 import { searchResearchFiles } from './search.ts';
 
 const RESEARCH_INSTRUCTIONS = [
@@ -37,7 +37,7 @@ const SearchSchema = Type.Object({
 
 const GrepSchema = Type.Object({
   path: Type.String({ minLength: 1, maxLength: 4096 }),
-  text: Type.String({ minLength: 1, maxLength: 200 }),
+  text: Type.String({ minLength: 1, maxLength: MAX_GREP_SEARCH_CHARS }),
 });
 
 const GitSchema = Type.Object({

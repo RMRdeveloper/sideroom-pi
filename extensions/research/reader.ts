@@ -13,7 +13,7 @@ const MAX_LINES = 200;
 const MAX_GREP_FILES = 200;
 const MAX_GREP_MATCHES = 50;
 const MAX_GREP_MATCHES_PER_FILE = 5;
-const MAX_GREP_SEARCH_CHARS = 200;
+export const MAX_GREP_SEARCH_CHARS = 200;
 const MAX_GREP_MESSAGE_CHARS = 300;
 const GREP_IGNORE_FILE = '.gitignore';
 const GREP_SKIPPED_DIRECTORIES = new Set([
@@ -47,6 +47,24 @@ function checkName(name: string): void {
   if (!allowedName(name)) {
     throw new Error('This path is not available for research.');
   }
+}
+
+function isMissingPath(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+  );
+}
+
+function compareNames(
+  left: { readonly name: string },
+  right: { readonly name: string },
+): number {
+  if (left.name === right.name) {
+    return 0;
+  }
+  return left.name < right.name ? -1 : 1;
 }
 
 function checkedParts(root: string, path: string): string[] {
@@ -223,7 +241,8 @@ interface ResearchDirectoryScan {
 
 interface ResearchGrepOutcome {
   readonly matches: readonly string[];
-  readonly skipped: string | undefined;
+  readonly couldNotRead: string | undefined;
+  readonly truncated: string | undefined;
 }
 
 export interface ResearchReader {
@@ -312,9 +331,7 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
       }
       entries.push({ name: entry.name, directory: entry.isDirectory() });
     }
-    entries.sort((left, right) =>
-      left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
-    );
+    entries.sort(compareNames);
     if (entries.length > MAX_DIRECTORY_ENTRIES) {
       return {
         entries: entries.slice(0, MAX_DIRECTORY_ENTRIES),
@@ -338,7 +355,7 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
       });
     } catch (error) {
       signal?.throwIfAborted();
-      if (error instanceof Error) {
+      if (isMissingPath(error)) {
         return undefined;
       }
       throw error;
@@ -416,28 +433,29 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
       const message = error instanceof Error ? error.message : String(error);
       return {
         matches: [],
-        skipped: `${JSON.stringify(filePath)}: could not read: ${message.slice(0, MAX_GREP_MESSAGE_CHARS)}`,
+        couldNotRead: `${JSON.stringify(filePath)}: could not read: ${message.slice(0, MAX_GREP_MESSAGE_CHARS)}`,
+        truncated: undefined,
       };
     }
     try {
       const identity = await file.stat();
       if (!identity.isFile() || identity.size > MAX_FILE_BYTES) {
-        return { matches: [], skipped: undefined };
+        return { matches: [], couldNotRead: undefined, truncated: undefined };
       }
       const bytes = await readBoundedFile(file, signal);
       if (bytes.includes(0)) {
-        return { matches: [], skipped: undefined };
+        return { matches: [], couldNotRead: undefined, truncated: undefined };
       }
       let body: string;
       try {
         body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       } catch (error) {
         if (error instanceof TypeError) {
-          return { matches: [], skipped: undefined };
+          return { matches: [], couldNotRead: undefined, truncated: undefined };
         }
         throw error;
       }
-      const matches: string[] = [];
+      const found: string[] = [];
       for (const [index, line] of body.split('\n').entries()) {
         if (!line.includes(text)) {
           continue;
@@ -446,14 +464,14 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
           line.length > MAX_GREP_MESSAGE_CHARS
             ? `${line.slice(0, MAX_GREP_MESSAGE_CHARS)} [line shortened]`
             : line;
-        matches.push(
+        found.push(
           `${JSON.stringify(filePath)}: ${String(index + 1)}: ${shown}`,
         );
-        if (matches.length >= MAX_GREP_MATCHES_PER_FILE) {
+        if (found.length > MAX_GREP_MATCHES_PER_FILE) {
           break;
         }
       }
-      if (matches.length > 0) {
+      if (found.length > 0) {
         options.onRead?.({
           path: relative(root.path, resolve(root.path, filePath))
             .split(sep)
@@ -461,7 +479,14 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
           sha256: createHash('sha256').update(bytes).digest('hex'),
         });
       }
-      return { matches, skipped: undefined };
+      const truncated = found.length > MAX_GREP_MATCHES_PER_FILE;
+      return {
+        matches: found.slice(0, MAX_GREP_MATCHES_PER_FILE),
+        couldNotRead: undefined,
+        truncated: truncated
+          ? `${JSON.stringify(filePath)}: only the first ${String(MAX_GREP_MATCHES_PER_FILE)} matches in this file are shown`
+          : undefined,
+      };
     } finally {
       await file.close();
     }
@@ -482,7 +507,7 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
     }
 
     const matches: string[] = [];
-    const skipped: string[] = [];
+    const notes: string[] = [];
     let searched = 0;
     let limited = false;
     const pending: { directory: string; patterns: readonly string[] }[] = [
@@ -545,11 +570,14 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
           text,
           signal,
         });
-        if (outcome.skipped !== undefined) {
-          skipped.push(outcome.skipped);
+        if (outcome.couldNotRead !== undefined) {
+          notes.push(outcome.couldNotRead);
           continue;
         }
         matches.push(...outcome.matches);
+        if (outcome.truncated !== undefined) {
+          notes.push(outcome.truncated);
+        }
         if (matches.length >= MAX_GREP_MATCHES) {
           limited = true;
           break;
@@ -558,7 +586,7 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
     }
 
     const scope = `${JSON.stringify(searchPath)}: searched ${String(searched)} ${searched === 1 ? 'file' : 'files'}`;
-    const lines = [...matches, ...skipped];
+    const lines = [...matches, ...notes];
     if (matches.length === 0) {
       lines.push(
         `No matches for ${JSON.stringify(text)} in ${scope}. A search within this scope does not prove absence.`,
