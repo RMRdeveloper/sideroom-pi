@@ -94,7 +94,7 @@ function harness(
       registerDoneGuard({
         pi,
         state: done,
-        resolveCommand: () => ({ kind: 'detected', command: CHECK }),
+        resolveCommand: () => ({ kind: 'detected', commands: [CHECK] }),
         resolveTestSetup: () => hasTests,
       });
     }

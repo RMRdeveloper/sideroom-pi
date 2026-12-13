@@ -16,9 +16,10 @@ import { registerSettleSupplement, startsUserTurn } from '../shared/settle.ts';
 import {
   CHECK_RESOLUTION,
   type CheckResolution,
-  commandMatches,
   invalidateProjectDetection,
   isDirectDetectionFile,
+  matchExpectedChecks,
+  resolveCheckCommands,
 } from './detect.ts';
 import {
   type DoneState,
@@ -35,13 +36,15 @@ export type ResolveCommand = (
 
 interface StartedCheck {
   readonly cwd: string;
+  readonly display: string;
   readonly version: number;
 }
 
 interface DirectoryCheck {
-  green: boolean;
   outcome: CheckOutcome;
   version: number;
+  readonly passed: Set<string>;
+  readonly failed: Set<string>;
 }
 
 export type ResolveTestSetup = (ctx: Pick<ExtensionContext, 'cwd'>) => boolean;
@@ -59,27 +62,46 @@ export function registerDoneGuard({
   resolveCommand,
   resolveTestSetup,
 }: DoneGuardOptions): void {
-  const startedChecks = new Map<string, StartedCheck>();
+  const startedChecks = new Map<string, readonly StartedCheck[]>();
   const directories = new Map<string, DirectoryCheck>();
   const mutationPaths = new Map<string, string>();
 
   registerCheckStatus(pi, (ctx) => {
     const resolved = resolveCommand(ctx);
+    const hasTests = resolveTestSetup(ctx);
     if (resolved.kind === CHECK_RESOLUTION.unknown) {
       return {
         command: undefined,
         green: false,
         outcome: CHECK_OUTCOME.unknown,
+        missingCommands: [],
+        failedCommands: [],
+        passedCommands: [],
+        hasTests,
       };
     }
     if (resolved.kind === CHECK_RESOLUTION.absent) {
       return undefined;
     }
     const observed = ensureDirectoryCheck(directories, ctx.cwd);
+    const displays = resolved.commands.map((entry) => entry.display);
+    const passedCommands = displays.filter((display) =>
+      observed.passed.has(display),
+    );
+    const missingCommands = displays.filter(
+      (display) => !observed.passed.has(display),
+    );
+    const failedCommands = displays.filter((display) =>
+      observed.failed.has(display),
+    );
     return {
-      command: resolved.command.display,
-      green: observed.green,
+      command: displays[0],
+      green: missingCommands.length === 0 && failedCommands.length === 0,
       outcome: observed.outcome,
+      missingCommands,
+      failedCommands,
+      passedCommands,
+      hasTests,
     };
   });
 
@@ -110,15 +132,20 @@ export function registerDoneGuard({
     ) {
       return undefined;
     }
-    const resolved = resolveCommand(ctx);
-    if (
-      resolved.kind === CHECK_RESOLUTION.detected &&
-      commandMatches(event.input.command, resolved.command)
-    ) {
-      startedChecks.set(event.toolCallId, {
-        cwd: ctx.cwd,
-        version: ensureDirectoryCheck(directories, ctx.cwd).version,
-      });
+    const matches = matchExpectedChecks({
+      command: event.input.command,
+      cwd: ctx.cwd,
+      resolveCommands: (directory) => resolveCommand({ cwd: directory }),
+    });
+    if (matches.length > 0) {
+      startedChecks.set(
+        event.toolCallId,
+        matches.map((match) => ({
+          cwd: match.cwd,
+          display: match.command.display,
+          version: ensureDirectoryCheck(directories, match.cwd).version,
+        })),
+      );
     }
     return undefined;
   });
@@ -145,22 +172,12 @@ export function registerDoneGuard({
     }
     const started = startedChecks.get(event.toolCallId);
     startedChecks.delete(event.toolCallId);
-    if (started === undefined || started.cwd !== ctx.cwd) {
+    if (started === undefined) {
       return;
     }
-    const observed = ensureDirectoryCheck(directories, started.cwd);
-    if (event.isError) {
-      observed.green = false;
-      observed.outcome = CHECK_OUTCOME.failed;
-      syncSessionCheck(state, observed);
-      return;
+    for (const check of started) {
+      recordCheckResult(directories, state, check, event.isError);
     }
-    if (started.version !== observed.version) {
-      return;
-    }
-    observed.green = true;
-    observed.outcome = CHECK_OUTCOME.passed;
-    syncSessionCheck(state, observed);
   });
 
   registerSettleSupplement(pi, (ctx) => {
@@ -184,12 +201,49 @@ function ensureDirectoryCheck(
     return existing;
   }
   const created: DirectoryCheck = {
-    green: false,
     outcome: CHECK_OUTCOME.notRun,
     version: 0,
+    passed: new Set(),
+    failed: new Set(),
   };
   directories.set(cwd, created);
   return created;
+}
+
+function recordCheckResult(
+  directories: Map<string, DirectoryCheck>,
+  state: DoneState,
+  check: StartedCheck,
+  isError: boolean,
+): void {
+  const observed = ensureDirectoryCheck(directories, check.cwd);
+  if (isError) {
+    observed.failed.add(check.display);
+    observed.passed.delete(check.display);
+  } else {
+    if (check.version !== observed.version) {
+      return;
+    }
+    observed.failed.delete(check.display);
+    observed.passed.add(check.display);
+  }
+  refreshOutcome(observed, check.cwd);
+  syncSessionCheck(state, observed);
+}
+
+function refreshOutcome(observed: DirectoryCheck, cwd: string): void {
+  const resolved = resolveCheckCommands(cwd);
+  if (resolved.kind !== CHECK_RESOLUTION.detected) {
+    return;
+  }
+  const displays = resolved.commands.map((entry) => entry.display);
+  if (displays.some((display) => observed.failed.has(display))) {
+    observed.outcome = CHECK_OUTCOME.failed;
+    return;
+  }
+  const missing = displays.filter((display) => !observed.passed.has(display));
+  observed.outcome =
+    missing.length === 0 ? CHECK_OUTCOME.passed : CHECK_OUTCOME.notRun;
 }
 
 function noteMutation(
@@ -199,7 +253,7 @@ function noteMutation(
 ): void {
   const observed = ensureDirectoryCheck(directories, cwd);
   observed.version += 1;
-  observed.green = false;
+  observed.passed.clear();
   if (observed.outcome === CHECK_OUTCOME.passed) {
     observed.outcome = CHECK_OUTCOME.stale;
   }
@@ -207,7 +261,7 @@ function noteMutation(
 }
 
 function syncSessionCheck(state: DoneState, observed: DirectoryCheck): void {
-  state.checksGreen = observed.green;
+  state.checksGreen = observed.outcome === CHECK_OUTCOME.passed;
   state.checkOutcome = observed.outcome;
 }
 

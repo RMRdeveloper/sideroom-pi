@@ -131,6 +131,10 @@ test('shares green checks with review and invalidates them only after successful
     command: 'npm run check',
     green: false,
     outcome: 'not-run',
+    missingCommands: ['npm run check'],
+    failedCommands: [],
+    passedCommands: [],
+    hasTests: false,
   });
   run.check('npm run check');
   assert.equal(run.status()?.green, true);
@@ -138,6 +142,51 @@ test('shares green checks with review and invalidates them only after successful
   assert.equal(run.status()?.green, true);
   run.mutate();
   assert.equal(run.status()?.green, false);
+});
+
+test('requires every script of a project without a unified check', (t) => {
+  const run = register({ lint: 'eslint .', types: 'tsc --noEmit', test: 'node --test' });
+  t.after(run.close);
+  assert.deepEqual(run.status(), {
+    command: 'npm run types',
+    green: false,
+    outcome: 'not-run',
+    missingCommands: ['npm run types', 'npm run lint', 'npm run test'],
+    failedCommands: [],
+    passedCommands: [],
+    hasTests: true,
+  });
+
+  run.check('npm run types && npm run lint && npm test');
+  assert.equal(run.status()?.green, true);
+  assert.deepEqual(run.status()?.passedCommands, [
+    'npm run types',
+    'npm run lint',
+    'npm run test',
+  ]);
+
+  run.check('npm run test');
+  assert.equal(run.status()?.green, true);
+
+  run.mutate();
+  run.check('npm test');
+  assert.equal(run.status()?.green, false);
+  assert.deepEqual(run.status()?.missingCommands, ['npm run types', 'npm run lint']);
+});
+
+test('counts a check run inside a subpackage', (t) => {
+  const run = register();
+  t.after(run.close);
+  const subpackage = join(run.cwd, 'site');
+  mkdirSync(subpackage, { recursive: true });
+  writeFileSync(
+    join(subpackage, 'package.json'),
+    JSON.stringify({ scripts: { check: 'x' } }),
+  );
+
+  run.check('cd site && npm run check');
+
+  assert.equal(run.statusIn(subpackage)?.green, true);
 });
 
 test('a failed rerun clears the observed green result', (t) => {
@@ -348,6 +397,10 @@ test('a broken manifest reports unknown and does not block the command', (t) => 
     command: undefined,
     green: false,
     outcome: 'unknown',
+    missingCommands: [],
+    failedCommands: [],
+    passedCommands: [],
+    hasTests: false,
   });
 });
 

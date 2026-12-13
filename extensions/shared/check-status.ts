@@ -19,6 +19,10 @@ export interface CheckStatus {
   readonly command: string | undefined;
   readonly green: boolean;
   readonly outcome: CheckOutcome;
+  readonly missingCommands?: readonly string[];
+  readonly failedCommands?: readonly string[];
+  readonly passedCommands?: readonly string[];
+  readonly hasTests?: boolean;
 }
 
 interface CheckStatusRequest {

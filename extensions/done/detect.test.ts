@@ -6,8 +6,10 @@ import test from 'node:test';
 import {
   type CheckCommand,
   commandMatches,
-  detectCheckCommand,
+  detectCheckCommands,
   hasTestSetup,
+  matchExpectedChecks,
+  splitCheckChain,
 } from './detect.ts';
 
 const NPM_CHECK: CheckCommand = {
@@ -15,6 +17,10 @@ const NPM_CHECK: CheckCommand = {
   args: ['run', 'check'],
   display: 'npm run check',
 };
+
+function detectCheckCommand(dir: string): CheckCommand | undefined {
+  return detectCheckCommands(dir)[0];
+}
 
 function withDir(run: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), 'sideroom-done-'));
@@ -54,6 +60,152 @@ test('prefers check over test in the script priority', () => {
     );
     assert.equal(detectCheckCommand(dir)?.display, 'npm run check');
   });
+});
+
+test('detects every available script when a project has no unified check', () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        scripts: { types: 'tsc', lint: 'eslint .', test: 'node --test' },
+      }),
+    );
+    assert.deepEqual(
+      detectCheckCommands(dir).map((entry) => entry.display),
+      ['npm run types', 'npm run lint', 'npm run test'],
+    );
+  });
+});
+
+test('keeps one type check, one lint and one test script', () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        scripts: { typecheck: 'tsc', lint: 'eslint .', build: 'vite' },
+      }),
+    );
+    assert.deepEqual(
+      detectCheckCommands(dir).map((entry) => entry.display),
+      ['npm run typecheck', 'npm run lint'],
+    );
+  });
+});
+
+test('keeps a unified check as the only expected command', () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ scripts: { check: 'x', lint: 'eslint .', test: 'y' } }),
+    );
+    assert.deepEqual(
+      detectCheckCommands(dir).map((entry) => entry.display),
+      ['npm run check'],
+    );
+  });
+});
+
+test('matches every check joined with &&', () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ scripts: { types: 'tsc', lint: 'eslint .', test: 'x' } }),
+    );
+    const matches = matchExpectedChecks({
+      command: 'npm run types && npm run lint && npm test',
+      cwd: dir,
+    });
+    assert.deepEqual(
+      matches.map((match) => match.command.display),
+      ['npm run types', 'npm run lint', 'npm run test'],
+    );
+    assert.equal(
+      matches.every((match) => match.cwd === dir),
+      true,
+    );
+  });
+});
+
+test('matches a check after an explicit directory change', () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ scripts: { check: 'x' } }),
+    );
+    const subpackage = join(dir, 'site');
+    mkdirSync(subpackage);
+    writeFileSync(
+      join(subpackage, 'package.json'),
+      JSON.stringify({ scripts: { check: 'y' } }),
+    );
+
+    const matches = matchExpectedChecks({
+      command: 'cd site && npm run check',
+      cwd: dir,
+    });
+
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0]?.cwd, subpackage);
+  });
+});
+
+test('drops an environment prefix and keeps quoted operators', () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ scripts: { check: 'x' } }),
+    );
+    assert.equal(
+      matchExpectedChecks({ command: 'CI=1 npm run check', cwd: dir }).length,
+      1,
+    );
+    assert.equal(
+      matchExpectedChecks({
+        command: 'echo "a && b" && npm run check',
+        cwd: dir,
+      }).length,
+      1,
+    );
+  });
+});
+
+test('refuses a command a shell could reshape', () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ scripts: { check: 'x', test: 'y' } }),
+    );
+    for (const command of [
+      'npm test || true',
+      'npm test; echo ok',
+      'npm test | tee log',
+      'npm test & echo ok',
+      '(cd site && npm run check)',
+      'echo $(npm test)',
+      'npm run check > out.log',
+      'npm run check --silent',
+      'npx clippy',
+    ]) {
+      assert.deepEqual(
+        matchExpectedChecks({ command, cwd: dir }),
+        [],
+        command,
+      );
+    }
+  });
+});
+
+test('splits a chain outside quotes and reports unsafe forms', () => {
+  assert.deepEqual(splitCheckChain('npm run types && npm test'), {
+    segments: ['npm run types', 'npm test'],
+    safe: true,
+  });
+  assert.deepEqual(splitCheckChain('echo "a && b" && npm test'), {
+    segments: ['echo "a && b"', 'npm test'],
+    safe: true,
+  });
+  assert.equal(splitCheckChain('npm test; echo ok').safe, false);
+  assert.equal(splitCheckChain('npm test || true').safe, false);
 });
 
 test('detects pytest, go, cargo, and make check', () => {

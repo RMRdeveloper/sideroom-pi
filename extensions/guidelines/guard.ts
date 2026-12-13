@@ -16,12 +16,6 @@ import type { GuidelinesToolResult } from './execute.ts';
 
 export { GUIDELINE_SKILL_PATH } from './catalog.ts';
 
-interface ReadInput {
-  readonly path: string;
-  readonly offset?: number;
-  readonly limit?: number;
-}
-
 const MISSING_READ_ID = 'read';
 
 interface PendingRead {
@@ -127,14 +121,17 @@ export function registerGuidelineGuard(
       return;
     }
 
-    const input = event.input as unknown as ReadInput;
+    const { path, offset, limit } = event.input;
+    if (typeof path !== 'string') {
+      return;
+    }
     state.pendingReads.set(event.toolCallId ?? MISSING_READ_ID, {
-      path: input.path,
+      path,
       cwd: ctx.cwd,
       partial:
         event.isError ||
-        input.offset !== undefined ||
-        input.limit !== undefined ||
+        offset !== undefined ||
+        limit !== undefined ||
         event.details?.truncation?.truncated === true,
     });
   });

@@ -7,9 +7,7 @@ import {
   type ToolCallEvent,
 } from '@earendil-works/pi-coding-agent';
 import {
-  CHECK_RESOLUTION,
-  commandMatches,
-  resolveCheckCommand,
+  matchExpectedChecks,
 } from '../done/detect.ts';
 import { CHECK_OUTCOME, readCheckStatus } from '../shared/check-status.ts';
 import {
@@ -266,11 +264,7 @@ export function registerJevGuard(
   pi.on('tool_call', (event, ctx) => {
     const shellCommand = extractShellCommand(event);
     if (shellCommand !== undefined) {
-      const resolved = resolveCheckCommand(ctx.cwd);
-      if (
-        resolved.kind === CHECK_RESOLUTION.detected &&
-        commandMatches(shellCommand, resolved.command)
-      ) {
+      if (matchExpectedChecks({ command: shellCommand, cwd: ctx.cwd }).length > 0) {
         startedChecks.set(event.toolCallId, {
           cwd: ctx.cwd,
           version: coverageVersions.get(ctx.cwd) ?? 0,
@@ -621,11 +615,8 @@ function applyObservedCheck({
   evidence,
   invalidate,
 }: ObservedCheck): void {
-  const resolved = resolveCheckCommand(cwd);
-  if (
-    resolved.kind !== CHECK_RESOLUTION.detected ||
-    !commandMatches(command, resolved.command)
-  ) {
+  const resolved = matchExpectedChecks({ command, cwd });
+  if (resolved.length === 0) {
     return;
   }
   const started = startedChecks.get(toolCallId);

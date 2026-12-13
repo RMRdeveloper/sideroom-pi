@@ -5,6 +5,7 @@ import type {
   ExtensionAPI,
 } from '@earendil-works/pi-coding-agent';
 import { registerCheckStatus } from '../shared/check-status.ts';
+import type { CheckStatus } from '../shared/check-status.ts';
 import {
   DEFAULT_SIDEROOM_SETTINGS,
   type SideroomSettings,
@@ -16,6 +17,7 @@ import {
 import { registerRulesStatus } from '../shared/rules-status.ts';
 import registerGuidelines from './index.ts';
 import {
+  collectReviewSignals,
   createReviewState,
   formatCheckNote,
   markReviewSteered,
@@ -24,6 +26,7 @@ import {
   REVIEW_STEER,
   REVIEW_STEER_TYPE,
   resetReviewTurn,
+  shouldFireCodeReview,
   shouldReview,
 } from './review.ts';
 
@@ -57,8 +60,16 @@ const REVIEW_THRESHOLDS = {
   unreviewedDiffFiles: 3,
 } as const;
 
+const ALWAYS_REVIEW_SETTINGS: SideroomSettings = {
+  ...DEFAULT_SIDEROOM_SETTINGS,
+  review: {
+    ...DEFAULT_SIDEROOM_SETTINGS.review,
+    skipWhenVerified: false,
+  },
+};
+
 function register(
-  settings: SideroomSettings = DEFAULT_SIDEROOM_SETTINGS,
+  settings: SideroomSettings = ALWAYS_REVIEW_SETTINGS,
 ): Harness {
   const handlers = new Map<string, EventHandler>();
   const bus = new Map<string, BusHandler[]>();
@@ -531,24 +542,29 @@ test('a workflow note alone starts one evidence-based review', async () => {
   assert.equal(pendingReviewSteer(state), undefined);
 });
 
-test('shouldReview requires a mutation and respects maxPasses', async () => {
+test('shouldReview requires a code mutation and respects maxPasses', async () => {
   const state = createReviewState();
   assert.equal(shouldReview(state), false);
 
   state.mutated = true;
   state.mutatedSinceReview = true;
+  assert.equal(shouldReview(state), false);
+
+  state.mutatedCode = true;
+  state.mutatedCodeSinceReview = true;
   assert.equal(shouldReview(state), true);
 
   markReviewSteered(state);
   assert.equal(shouldReview(state), false);
 
-  state.mutatedSinceReview = true;
+  state.mutatedCodeSinceReview = true;
   assert.equal(shouldReview(state, 2), true);
   assert.equal(shouldReview(state, 1), false);
 
   resetReviewTurn(state);
   assert.equal(shouldReview(state), false);
   assert.equal(state.mutated, false);
+  assert.equal(state.mutatedCode, false);
   assert.equal(state.steeredThisTurn, false);
   assert.equal(state.reviewPasses, 0);
 });
@@ -595,4 +611,206 @@ test('a late workflow note preserves the task-review contract without code chang
   markReviewSteered(state, { countPass: false });
   state.notes.push('Further advisory note');
   assert.equal(pendingReviewSteer(state), undefined);
+});
+
+const SIGNALS_OFF = {
+  checkNotGreen: false,
+  hasActionableRuleIssues: false,
+  hasJevNotes: false,
+  missingTestsForNonTrivialSource: false,
+  largeDiffWithoutJev: false,
+} as const;
+
+const VERIFIED_SETTINGS = {
+  ...DEFAULT_SIDEROOM_SETTINGS.review,
+  skipWhenVerified: true,
+};
+
+test('fires a code review as soon as one signal is present', () => {
+  assert.equal(shouldFireCodeReview(SIGNALS_OFF, VERIFIED_SETTINGS), false);
+  for (const signal of Object.keys(SIGNALS_OFF)) {
+    assert.equal(
+      shouldFireCodeReview({ ...SIGNALS_OFF, [signal]: true }, VERIFIED_SETTINGS),
+      true,
+      signal,
+    );
+  }
+  assert.equal(
+    shouldFireCodeReview(SIGNALS_OFF, {
+      ...VERIFIED_SETTINGS,
+      skipWhenVerified: false,
+    }),
+    true,
+  );
+});
+
+test('reads the signals from the state, the check and the mechanical notes', () => {
+  const state = createReviewState();
+  state.mutatedCode = true;
+  state.sourceFiles.add('src/a.ts');
+  state.addedSourceLines = 20;
+
+  const signals = collectReviewSignals({
+    state,
+    check: {
+      command: 'npm test',
+      green: true,
+      outcome: 'passed',
+      hasTests: true,
+    },
+    rulesStatus: { degradedRules: [], openNotes: [] },
+    hasJevNotes: false,
+    settings: VERIFIED_SETTINGS,
+  });
+  assert.deepEqual(signals, {
+    checkNotGreen: false,
+    hasActionableRuleIssues: false,
+    hasJevNotes: false,
+    missingTestsForNonTrivialSource: true,
+    largeDiffWithoutJev: false,
+  });
+
+  state.mutatedTest = true;
+  state.sourceFiles.add('src/b.ts');
+  state.sourceFiles.add('src/c.ts');
+  const withTests = collectReviewSignals({
+    state,
+    check: undefined,
+    rulesStatus: { degradedRules: ['Clear names'], openNotes: [] },
+    hasJevNotes: true,
+    settings: VERIFIED_SETTINGS,
+  });
+  assert.equal(withTests.missingTestsForNonTrivialSource, false);
+  assert.equal(withTests.largeDiffWithoutJev, false);
+  assert.equal(withTests.hasActionableRuleIssues, true);
+  assert.equal(withTests.checkNotGreen, false);
+});
+
+test('closes without a review when everything is verified and clean', async () => {
+  const harness = register({ ...VERIFIED_SETTINGS_OWNER });
+  registerCheckStatus(harness.api, () => ({
+    command: 'npm test',
+    green: true,
+    outcome: 'passed',
+    missingCommands: [],
+    failedCommands: [],
+    passedCommands: ['npm test'],
+    hasTests: true,
+  }));
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: [],
+    openNotes: [],
+  }));
+  mutate(harness, false, 'README.md');
+  await settle(harness);
+  assert.deepEqual(harness.steers, []);
+});
+
+const VERIFIED_SETTINGS_OWNER: SideroomSettings = {
+  ...DEFAULT_SIDEROOM_SETTINGS,
+  review: VERIFIED_SETTINGS,
+};
+
+test('names the checks that did not pass after the latest edit', async () => {
+  const harness = register(VERIFIED_SETTINGS_OWNER);
+  registerCheckStatus(harness.api, () => ({
+    command: 'npm run types',
+    green: false,
+    outcome: 'not-run',
+    missingCommands: ['npm run lint', 'npm run test'],
+    failedCommands: [],
+    passedCommands: ['npm run types'],
+    hasTests: true,
+  }));
+  mutate(harness);
+  await settle(harness);
+
+  assert.equal(harness.steers.length, 1);
+  assert.match(
+    steerText(harness, 0),
+    /Checks that did not pass after the latest edit: `npm run lint`, `npm run test`/,
+  );
+});
+
+test('asks for test coverage when a non-trivial source change added none', async () => {
+  const harness = register(VERIFIED_SETTINGS_OWNER);
+  registerCheckStatus(harness.api, () => ({
+    command: 'npm test',
+    green: true,
+    outcome: 'passed',
+    missingCommands: [],
+    failedCommands: [],
+    passedCommands: ['npm test'],
+    hasTests: true,
+  }));
+  const content = Array.from(
+    { length: 20 },
+    (_, index) => `const value${String(index)} = ${String(index)};`,
+  ).join('\n');
+  handlerOf(harness, 'tool_call')(
+    {
+      toolName: 'write',
+      toolCallId: 't1',
+      input: { path: 'src/feature.ts', content },
+    } as never,
+    { cwd: process.cwd() } as never,
+  );
+  mutate(harness, false, 'src/feature.ts');
+  await settle(harness);
+
+  assert.equal(harness.steers.length, 1);
+  assert.match(steerText(harness, 0), /changed no test file/);
+});
+
+test('reviews a wide change with no semantic notes', async () => {
+  const harness = register(VERIFIED_SETTINGS_OWNER);
+  registerCheckStatus(harness.api, () => ({
+    command: 'npm test',
+    green: true,
+    outcome: 'passed',
+    missingCommands: [],
+    failedCommands: [],
+    passedCommands: ['npm test'],
+    hasTests: false,
+  }));
+  for (const path of ['src/a.ts', 'src/b.ts', 'src/c.ts']) {
+    mutate(harness, false, path);
+  }
+  await settle(harness);
+
+  assert.equal(harness.steers.length, 1);
+  assert.match(steerText(harness, 0), /without a semantic review/);
+});
+
+test('does not add a second pass when the correction left everything green', async () => {
+  const harness = register({
+    ...VERIFIED_SETTINGS_OWNER,
+    review: { ...VERIFIED_SETTINGS, maxPasses: 2 },
+  });
+  let status: CheckStatus = {
+    command: 'npm run check',
+    green: false,
+    outcome: 'not-run',
+    missingCommands: ['npm run check'],
+    failedCommands: [],
+    passedCommands: [],
+    hasTests: false,
+  };
+  registerCheckStatus(harness.api, () => status);
+  mutate(harness);
+  await settle(harness);
+  assert.equal(harness.steers.length, 1);
+
+  status = {
+    command: 'npm run check',
+    green: true,
+    outcome: 'passed',
+    missingCommands: [],
+    failedCommands: [],
+    passedCommands: ['npm run check'],
+    hasTests: false,
+  };
+  mutate(harness);
+  await settle(harness);
+  assert.equal(harness.steers.length, 1);
 });

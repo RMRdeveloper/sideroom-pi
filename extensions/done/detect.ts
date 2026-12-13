@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   projectRelativePath,
   resolveFileToolPath,
@@ -20,10 +20,20 @@ export const CHECK_RESOLUTION = {
 export type CheckResolution =
   | {
     readonly kind: typeof CHECK_RESOLUTION.detected;
-    readonly command: CheckCommand;
+    readonly commands: readonly CheckCommand[];
   }
   | { readonly kind: typeof CHECK_RESOLUTION.absent }
   | { readonly kind: typeof CHECK_RESOLUTION.unknown };
+
+export interface MatchedCheck {
+  readonly cwd: string;
+  readonly command: CheckCommand;
+}
+
+export interface CheckChain {
+  readonly segments: readonly string[];
+  readonly safe: boolean;
+}
 
 const MAX_LOCKFILE_ASCENT = 8;
 
@@ -48,7 +58,7 @@ const DETECTION_FILE = {
 } as const;
 
 const DETECTION_FILES = new Set<string>(Object.values(DETECTION_FILE));
-const detectedCommands = new Map<string, CheckCommand | undefined>();
+const detectedCommands = new Map<string, CheckResolution>();
 const detectedTestSetups = new Map<string, boolean>();
 
 export const PACKAGE_MANAGER = {
@@ -71,46 +81,63 @@ const LOCKFILE_MANAGERS: ReadonlyArray<{
   { lockfile: DETECTION_FILE.packageLock, manager: PACKAGE_MANAGER.npm },
 ];
 
-const SCRIPT_PRIORITY = [
-  'check',
-  'test',
-  'lint',
-  'typecheck',
-  'types',
-] as const;
+const SCRIPT_PRIORITY = ['check'] as const;
+
+const SCRIPT_CATEGORIES: readonly (readonly string[])[] = [
+  ['types', 'typecheck'],
+  ['lint'],
+  ['test'],
+];
 
 const COMPOSER_SCRIPT_PRIORITY = ['check', 'test'] as const;
 
-export function detectCheckCommand(cwd: string): CheckCommand | undefined {
-  const packageCommand = detectPackageCommand(cwd);
-  if (packageCommand !== undefined) {
-    return packageCommand;
+const UNSAFE_SHELL_CHARACTERS = new Set([
+  ';',
+  '|',
+  '&',
+  '<',
+  '>',
+  '$',
+  '`',
+  '(',
+  ')',
+]);
+const QUOTE_CHARACTERS = new Set(['"', "'"]);
+const ENVIRONMENT_PREFIX = /^(?:[A-Za-z_][\w]*=\S*\s+)+/;
+const DIRECTORY_CHANGE = /^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/;
+
+export function detectCheckCommands(cwd: string): readonly CheckCommand[] {
+  const packageCommands = detectPackageCommands(cwd);
+  if (packageCommands.length > 0) {
+    return packageCommands;
   }
   if (existsSync(join(cwd, DETECTION_FILE.goMod))) {
-    return command('go', ['test', './...']);
+    return [command('go', ['test', './...'])];
   }
   if (existsSync(join(cwd, DETECTION_FILE.cargoToml))) {
-    return command('cargo', ['test']);
+    return [command('cargo', ['test'])];
   }
   if (hasPythonTestProject(cwd)) {
-    return command('pytest', ['-q']);
+    return [command('pytest', ['-q'])];
   }
   const composerCommand = detectComposerCommand(cwd);
   if (composerCommand !== undefined) {
-    return composerCommand;
+    return [composerCommand];
   }
   if (existsSync(join(cwd, DETECTION_FILE.pomXml))) {
-    return command('mvn', ['test']);
+    return [command('mvn', ['test'])];
   }
   if (hasGradleProject(cwd)) {
-    return existsSync(join(cwd, DETECTION_FILE.gradlew))
-      ? command('./gradlew', ['test'])
-      : command('gradle', ['test']);
+    return [
+      existsSync(join(cwd, DETECTION_FILE.gradlew))
+        ? command('./gradlew', ['test'])
+        : command('gradle', ['test']),
+    ];
   }
   if (hasMakeCheck(cwd)) {
-    return command('make', ['check']);
+    return [command('make', ['check'])];
   }
-  return undefined;
+  return [];
 }
 
 export function commandMatches(text: string, check: CheckCommand): boolean {
@@ -120,19 +147,106 @@ export function commandMatches(text: string, check: CheckCommand): boolean {
   );
 }
 
-export function resolveCheckCommand(cwd: string): CheckResolution {
-  if (detectedCommands.has(cwd)) {
-    const detected = detectedCommands.get(cwd);
-    return detected === undefined
-      ? { kind: CHECK_RESOLUTION.absent }
-      : { kind: CHECK_RESOLUTION.detected, command: detected };
+export function splitCheckChain(command: string): CheckChain {
+  const segments: string[] = [];
+  let current = '';
+  let quote: string | undefined;
+  let safe = true;
+  let index = 0;
+
+  while (index < command.length) {
+    const character = command[index] ?? '';
+    if (quote !== undefined) {
+      current += character;
+      if (character === quote) {
+        quote = undefined;
+      }
+      index += 1;
+      continue;
+    }
+    if (QUOTE_CHARACTERS.has(character)) {
+      quote = character;
+      current += character;
+      index += 1;
+      continue;
+    }
+    if (character === '&' && command[index + 1] === '&') {
+      segments.push(current);
+      current = '';
+      index += 2;
+      continue;
+    }
+    if (character === '\n' || UNSAFE_SHELL_CHARACTERS.has(character)) {
+      safe = false;
+    }
+    if (character === ';' || character === '|') {
+      segments.push(current);
+      current = '';
+      index += 1;
+      continue;
+    }
+    current += character;
+    index += 1;
+  }
+  segments.push(current);
+
+  return {
+    segments: segments
+      .map((segment) => segment.trim().replace(ENVIRONMENT_PREFIX, '').trim())
+      .filter((segment) => segment.length > 0),
+    safe,
+  };
+}
+
+export function matchExpectedChecks({
+  command,
+  cwd,
+  resolveCommands = resolveCheckCommands,
+}: {
+  readonly command: string;
+  readonly cwd: string;
+  readonly resolveCommands?: (cwd: string) => CheckResolution;
+}): readonly MatchedCheck[] {
+  const chain = splitCheckChain(command);
+  if (!chain.safe) {
+    return [];
+  }
+
+  const matches: MatchedCheck[] = [];
+  let current = cwd;
+  for (const segment of chain.segments) {
+    const directory = DIRECTORY_CHANGE.exec(segment);
+    if (directory !== null) {
+      current = resolve(current, directory[1] ?? directory[2] ?? directory[3] ?? '');
+      continue;
+    }
+    const resolved = resolveCommands(current);
+    if (resolved.kind !== CHECK_RESOLUTION.detected) {
+      continue;
+    }
+    const matched = resolved.commands.find((candidate) =>
+      commandMatches(segment, candidate),
+    );
+    if (matched !== undefined) {
+      matches.push({ cwd: current, command: matched });
+    }
+  }
+  return matches;
+}
+
+export function resolveCheckCommands(cwd: string): CheckResolution {
+  const cached = detectedCommands.get(cwd);
+  if (cached !== undefined) {
+    return cached;
   }
   try {
-    const detected = detectCheckCommand(cwd);
-    detectedCommands.set(cwd, detected);
-    return detected === undefined
-      ? { kind: CHECK_RESOLUTION.absent }
-      : { kind: CHECK_RESOLUTION.detected, command: detected };
+    const commands = detectCheckCommands(cwd);
+    const resolution: CheckResolution =
+      commands.length === 0
+        ? { kind: CHECK_RESOLUTION.absent }
+        : { kind: CHECK_RESOLUTION.detected, commands };
+    detectedCommands.set(cwd, resolution);
+    return resolution;
   } catch (error) {
     if (!(error instanceof Error)) {
       throw error;
@@ -232,20 +346,29 @@ function hasComposerTestScript(cwd: string): boolean {
   return typeof scripts.test === 'string' || Array.isArray(scripts.test);
 }
 
-function detectPackageCommand(cwd: string): CheckCommand | undefined {
+function detectPackageCommands(cwd: string): readonly CheckCommand[] {
   const packagePath = join(cwd, DETECTION_FILE.packageJson);
   if (!existsSync(packagePath)) {
-    return undefined;
+    return [];
   }
 
   const scripts = readScripts(packagePath);
   const script = SCRIPT_PRIORITY.find(
     (name) => typeof scripts[name] === 'string',
   );
-  if (script === undefined) {
-    return undefined;
+  if (script !== undefined) {
+    return [packageScriptCommand(cwd, script)];
   }
 
+  return SCRIPT_CATEGORIES.flatMap((names) => {
+    const available = names.find(
+      (name) => typeof scripts[name] === 'string',
+    );
+    return available === undefined ? [] : [packageScriptCommand(cwd, available)];
+  });
+}
+
+function packageScriptCommand(cwd: string, script: string): CheckCommand {
   const manager = packageManager(cwd);
   if (manager === PACKAGE_MANAGER.yarn) {
     return command(PACKAGE_MANAGER.yarn, [script]);

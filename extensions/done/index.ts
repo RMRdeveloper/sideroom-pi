@@ -5,7 +5,7 @@ import type {
 import { startsUserTurn } from '../shared/settle.ts';
 import {
   resolveCachedTestSetup,
-  resolveCheckCommand,
+  resolveCheckCommands,
 } from './detect.ts';
 import {
   type ResolveCommand,
@@ -18,7 +18,7 @@ export default function registerDone(pi: ExtensionAPI): void {
   const state = createDoneState();
   const resolveCommand: ResolveCommand = (
     ctx: Pick<ExtensionContext, 'cwd'>,
-  ) => resolveCheckCommand(ctx.cwd);
+  ) => resolveCheckCommands(ctx.cwd);
   const resolveTestSetup: ResolveTestSetup = (
     ctx: Pick<ExtensionContext, 'cwd'>,
   ) => resolveCachedTestSetup(ctx.cwd);
