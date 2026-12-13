@@ -448,11 +448,7 @@ export function registerReviewGuard(
           : '';
 
       markReviewSteered(state, {
-        countPass:
-          decision?.isCodeReview ??
-          (state.steeredThisTurn
-            ? state.mutatedCodeSinceReview
-            : state.mutatedCode),
+        countPass: decision?.isCodeReview === true,
       });
       if (decision === undefined) {
         return;

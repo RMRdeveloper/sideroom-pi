@@ -782,6 +782,40 @@ test('reviews a wide change with no semantic notes', async () => {
   assert.match(steerText(harness, 0), /without a semantic review/);
 });
 
+test('a close without a review does not spend a pass', async () => {
+  const harness = register({
+    ...VERIFIED_SETTINGS_OWNER,
+    review: { ...VERIFIED_SETTINGS, maxPasses: 1 },
+  });
+  let status: CheckStatus = {
+    command: 'npm test',
+    green: true,
+    outcome: 'passed',
+    missingCommands: [],
+    failedCommands: [],
+    passedCommands: ['npm test'],
+    hasTests: false,
+  };
+  registerCheckStatus(harness.api, () => status);
+
+  mutate(harness);
+  await settle(harness);
+  assert.equal(harness.steers.length, 0);
+
+  status = {
+    command: 'npm test',
+    green: false,
+    outcome: 'failed',
+    missingCommands: [],
+    failedCommands: ['npm test'],
+    passedCommands: [],
+    hasTests: false,
+  };
+  mutate(harness);
+  await settle(harness);
+  assert.equal(harness.steers.length, 1);
+});
+
 test('does not add a second pass when the correction left everything green', async () => {
   const harness = register({
     ...VERIFIED_SETTINGS_OWNER,
