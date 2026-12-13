@@ -17,6 +17,7 @@ interface RegisteredTool {
 
 interface Harness {
   readonly handlers: Map<string, EventHandler>;
+  readonly bus: EventEmitter;
   readonly steers: string[];
   readonly steerOptions: (
     | { triggerTurn?: boolean; deliverAs?: string }
@@ -60,6 +61,7 @@ function register(): Harness {
   registerPersona(api);
   return {
     handlers,
+    bus,
     steers,
     steerOptions,
     statuses,
@@ -150,7 +152,7 @@ test('blocks a write that adds a decorative symbol, then degrades', async () => 
     for (let attempt = 0; attempt < 6; attempt += 1) {
       assert.equal(toolCall(event(), ctx), undefined);
     }
-    assert.equal(harness.steers.length, 3);
+    assert.equal(harness.steers.length, 1);
 
     for (let clean = 0; clean < 5; clean += 1) {
       assert.equal(
@@ -180,7 +182,7 @@ test('does not re-flag an existing symbol through Pi path aliases', async () => 
   }
 });
 
-test('steers at most three times per run and resets on the next prompt', async () => {
+test('steers at most once per run and resets on the next prompt', async () => {
   const harness = register();
   try {
     const messageEnd = handlerOf(harness, 'message_end');
@@ -191,7 +193,7 @@ test('steers at most three times per run and resets on the next prompt', async (
       messageEnd(event(), ctx);
       await settle(harness);
     }
-    assert.equal(harness.steers.length, 3);
+    assert.equal(harness.steers.length, 1);
     assert.equal(harness.steerOptions.length, 0);
 
     handlerOf(harness, 'before_agent_start')(
@@ -200,7 +202,7 @@ test('steers at most three times per run and resets on the next prompt', async (
     );
     messageEnd(event(), ctx);
     await settle(harness);
-    assert.equal(harness.steers.length, 4);
+    assert.equal(harness.steers.length, 2);
   } finally {
     rmSync(harness.cwd, { recursive: true, force: true });
   }
@@ -241,6 +243,60 @@ test('leaves plain prose alone', async () => {
       'message_end',
     )(assistantEvent('The guard blocks the write until the emoji is gone.'));
     assert.deepEqual(harness.steers, []);
+  } finally {
+    rmSync(harness.cwd, { recursive: true, force: true });
+  }
+});
+
+test('ignores symbols quoted from a log or from inline code', async () => {
+  const harness = register();
+  try {
+    const messageEnd = handlerOf(harness, 'message_end');
+    const ctx = context(harness.cwd, harness.statuses);
+    const tick = '\u2714';
+
+    messageEnd(
+      assistantEvent(`The suite printed:\n\`\`\`\n${tick} 42 passed\n\`\`\`\nAll green.`),
+      ctx,
+    );
+    assert.equal(await settle(harness), undefined);
+
+    messageEnd(assistantEvent(`The suite printed \`${tick} 42 passed\`.`), ctx);
+    assert.equal(await settle(harness), undefined);
+    assert.deepEqual(harness.steers, []);
+
+    messageEnd(assistantEvent(`Everything passed ${tick}`), ctx);
+    assert.equal(await settle(harness), undefined);
+    const supplements: { content: string }[] = [];
+    harness.bus.emit('sideroom:settle-supplement', {
+      ctx,
+      messages: supplements,
+    });
+    assert.equal(supplements.length, 1);
+    assert.match(supplements[0]?.content ?? '', /decorative symbol/);
+    assert.deepEqual(harness.steers, []);
+  } finally {
+    rmSync(harness.cwd, { recursive: true, force: true });
+  }
+});
+
+test('attaches a mild note to an existing continuation instead of opening a turn', async () => {
+  const harness = register();
+  try {
+    handlerOf(harness, 'message_end')(
+      assistantEvent('Maybe we could add a cache.'),
+      context(harness.cwd, harness.statuses),
+    );
+    assert.equal(await settle(harness), undefined);
+
+    const supplements: { content: string }[] = [];
+    harness.bus.emit('sideroom:settle-supplement', {
+      ctx: context(harness.cwd, harness.statuses),
+      messages: supplements,
+    });
+
+    assert.equal(supplements.length, 1);
+    assert.match(supplements[0]?.content ?? '', /hedging/);
   } finally {
     rmSync(harness.cwd, { recursive: true, force: true });
   }

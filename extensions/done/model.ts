@@ -1,5 +1,7 @@
 import { CHECK_OUTCOME, type CheckOutcome } from '../shared/check-status.ts';
 
+export { isSourcePath, isTestPath } from '../shared/source-path.ts';
+
 export interface DoneState {
   checksGreen: boolean;
   checkOutcome: CheckOutcome;
@@ -9,13 +11,6 @@ export interface DoneState {
 }
 
 export const MISSING_TEST_NOTICE_TYPE = 'sideroom-missing-test-notice';
-
-const TEST_DIRECTORY = /(?:^|\/)(?:__tests__|tests?|specs?)(?:\/|$)/;
-
-const TEST_FILE =
-  /(?:^|\/)(?:test_[\w.-]*\.py|[\w.-]*[._](?:test|spec)\.[\w.-]+|[\w.-]*(?:Test|Tests)\.java)$/;
-
-const SOURCE_FILE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx|go|java|php|pyi?|rs)$/i;
 
 export function createDoneState(): DoneState {
   return {
@@ -33,16 +28,6 @@ export function resetDoneRun(state: DoneState): void {
   state.mutatedSource = false;
   state.mutatedTest = false;
   state.noticedMissingTest = false;
-}
-
-export function isTestPath(path: string): boolean {
-  const normalized = path.replaceAll('\\', '/');
-  return TEST_DIRECTORY.test(normalized) || TEST_FILE.test(normalized);
-}
-
-export function isSourcePath(path: string): boolean {
-  const normalized = path.replaceAll('\\', '/');
-  return SOURCE_FILE.test(normalized);
 }
 
 export function shouldNoticeMissingTest(

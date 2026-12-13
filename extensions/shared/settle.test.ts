@@ -25,6 +25,10 @@ import {
 } from '../persona/guard.ts';
 import { REVIEW_NOTE_EVENT } from './review-note.ts';
 import {
+  DEFAULT_SIDEROOM_SETTINGS,
+  type SideroomSettings,
+} from './config.ts';
+import {
   registerSettleGuard,
   registerSettleSupplement,
   registerSettleWait,
@@ -54,7 +58,11 @@ const EARLIER_ENTRY = {
   display: false,
 } as const;
 
-function harness(order: readonly Stage[], hasTests = false) {
+function harness(
+  order: readonly Stage[],
+  hasTests = false,
+  settings: SideroomSettings = DEFAULT_SIDEROOM_SETTINGS,
+) {
   const bus = createEventBus();
   const handlers = new Map<string, Handler[]>();
   const review = createReviewState();
@@ -80,7 +88,7 @@ function harness(order: readonly Stage[], hasTests = false) {
       },
     } as unknown as ExtensionAPI;
     if (stage === 'review') {
-      registerReviewGuard(pi, review);
+      registerReviewGuard(pi, review, { loadSettings: () => settings });
     }
     if (stage === 'done') {
       registerDoneGuard({
@@ -336,7 +344,13 @@ test('never requests checks or standalone coverage when review is disabled', asy
 
 for (const order of ORDERS) {
   test(`reuses the latest green check during review with ${order.join(', ')}`, async () => {
-    const run = harness(order);
+    const run = harness(order, false, {
+      ...DEFAULT_SIDEROOM_SETTINGS,
+      review: {
+        ...DEFAULT_SIDEROOM_SETTINGS.review,
+        skipWhenVerified: false,
+      },
+    });
     run.mutate();
     run.emit('tool_call', { toolName: 'bash', toolCallId: 'green', input: { command: CHECK.display } });
     run.emit('tool_result', { toolName: 'bash', toolCallId: 'green', input: {}, isError: false });

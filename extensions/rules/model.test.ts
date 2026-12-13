@@ -160,21 +160,68 @@ test('flags except pass in Python', () => {
   );
 });
 
-test('warns about banned identifier names', () => {
-  const violations = evaluate('src/user.ts', undefined, 'const data = 1;\n');
+test('notes generic identifier names without blocking', () => {
+  const violations = evaluate('src/user.ts', undefined, 'const temp = 1;\n');
   assert.deepEqual(ruleIds(violations), ['clear-names']);
-  assert.equal(violations[0]?.severity, 'warn');
+  assert.equal(violations[0]?.severity, 'hint');
 });
 
-test('warns about a banned function parameter', () => {
+test('keeps result and data as ordinary names', () => {
+  assert.deepEqual(
+    ruleIds(evaluate('src/user.ts', undefined, 'const result = 1;\nconst data = 2;\n')),
+    [],
+  );
+});
+
+test('notes a banned function parameter', () => {
   const violations = evaluate(
     'src/user.ts',
     undefined,
-    'function process(data) {\n  return data;\n}\n',
+    'function process(temp) {\n  return temp;\n}\n',
   );
   assert.equal(
     violations.some((item) => item.ruleId === 'clear-names'),
     true,
+  );
+});
+
+test('flags a focused test only inside a test file', () => {
+  const focused = [
+    'it.only("works", fn);\n',
+    'test.only("works", fn);\n',
+    'describe.only("group", fn);\n',
+    'fit("works", fn);\n',
+    'fdescribe("group", fn);\n',
+  ];
+  for (const line of focused) {
+    const violations = evaluateAddedLines(
+      languageForPath('src/a.test.ts'),
+      addedLines(undefined, line),
+      { testFile: true },
+    );
+    assert.deepEqual(ruleIds(violations), ['focused-tests'], line);
+    assert.equal(violations[0]?.severity, 'warn');
+  }
+
+  assert.deepEqual(
+    ruleIds(
+      evaluateAddedLines(
+        languageForPath('src/a.ts'),
+        addedLines(undefined, 'it.only("works", fn);\n'),
+        { testFile: false },
+      ),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    ruleIds(
+      evaluateAddedLines(
+        languageForPath('src/a.test.ts'),
+        addedLines(undefined, 'element.fit(viewport);\n'),
+        { testFile: true },
+      ),
+    ),
+    [],
   );
 });
 

@@ -5,6 +5,7 @@ import {
   isToolCallEventType,
 } from '@earendil-works/pi-coding-agent';
 import { resolveFileToolPath } from '../shared/file-path.ts';
+import { GUIDELINES_SESSION_TTL } from '../shared/config.ts';
 import {
   GUIDELINE_SKILL_PATH,
   GUIDELINES_TOOL_NAME,
@@ -62,11 +63,14 @@ export function resetGuidelineReadState(state: GuidelineReadState): void {
 
 export function advanceGuidelineTurn(
   state: GuidelineReadState,
-  ttlTurns = 1,
+  ttlTurns: number = GUIDELINES_SESSION_TTL,
 ): void {
   state.turn += 1;
   state.pendingLoads.clear();
   state.pendingReads.clear();
+  if (ttlTurns === GUIDELINES_SESSION_TTL) {
+    return;
+  }
   if (ttlTurns <= 1) {
     resetGuidelineReadState(state);
     return;
@@ -258,13 +262,16 @@ export function mutationBlockReason(
   targetPath: string,
   readToolAvailable = true,
 ): string | undefined {
+  const guidePath = languageGuideFor(targetPath);
+  if (guidePath === undefined) {
+    return undefined;
+  }
+
   const requiredPaths: string[] = [];
   if (!state.skillRead) {
     requiredPaths.push(GUIDELINE_SKILL_PATH);
   }
-
-  const guidePath = languageGuideFor(targetPath);
-  if (guidePath !== undefined && !state.languageGuidesRead.has(guidePath)) {
+  if (!state.languageGuidesRead.has(guidePath)) {
     requiredPaths.push(guidePath);
   }
 

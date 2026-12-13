@@ -38,6 +38,9 @@ export interface ProhibitionViolation {
   readonly excerpt: string;
 }
 
+const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/gu;
+const INLINE_CODE = /`[^`\n]*`/gu;
+
 export function findViolations(
   text: string,
   scope: TextScope,
@@ -46,19 +49,27 @@ export function findViolations(
     return [];
   }
 
+  const scanned =
+    scope === TEXT_SCOPE.prose ? withoutCodeExamples(text) : text;
   const violations: ProhibitionViolation[] = [];
   for (const detector of DETECTORS) {
     const prohibition = prohibitionById(detector.prohibitionId);
     if (!prohibition.scopes.includes(scope)) {
       continue;
     }
-    const match = detector.pattern.exec(text);
+    const match = detector.pattern.exec(scanned);
     if (match === null) {
       continue;
     }
     violations.push({ prohibition, excerpt: excerptOf(match[0]) });
   }
   return violations;
+}
+
+export function withoutCodeExamples(text: string): string {
+  return text
+    .replaceAll(FENCED_CODE, (block) => ' '.repeat(block.length))
+    .replaceAll(INLINE_CODE, (code) => ' '.repeat(code.length));
 }
 
 export function artifactViolations(

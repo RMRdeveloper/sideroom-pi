@@ -12,6 +12,7 @@ export const LANGUAGE = {
 export const SEVERITY = {
   block: 'block',
   warn: 'warn',
+  hint: 'hint',
 } as const;
 
 export type LanguageId = (typeof LANGUAGE)[keyof typeof LANGUAGE];
@@ -23,7 +24,8 @@ export type RuleId =
   | 'clear-names'
   | 'comments'
   | 'debug-artifacts'
-  | 'suppressed-type-errors';
+  | 'suppressed-type-errors'
+  | 'focused-tests';
 
 export type RuleSeverity = (typeof SEVERITY)[keyof typeof SEVERITY];
 
@@ -31,10 +33,11 @@ export const RULE_SEVERITY: Readonly<Record<RuleId, RuleSeverity>> = {
   'braced-conditionals': SEVERITY.block,
   'explicit-any': SEVERITY.block,
   'explicit-error-handling': SEVERITY.block,
-  'clear-names': SEVERITY.warn,
+  'clear-names': SEVERITY.hint,
   comments: SEVERITY.warn,
   'debug-artifacts': SEVERITY.warn,
   'suppressed-type-errors': SEVERITY.warn,
+  'focused-tests': SEVERITY.warn,
 };
 
 export const RULE_LABEL: Readonly<Record<RuleId, string>> = {
@@ -45,6 +48,7 @@ export const RULE_LABEL: Readonly<Record<RuleId, string>> = {
   comments: 'Comments',
   'debug-artifacts': 'Debug artifacts',
   'suppressed-type-errors': 'Suppressed type errors',
+  'focused-tests': 'Focused tests',
 };
 
 export function languageForPath(path: string): LanguageId {

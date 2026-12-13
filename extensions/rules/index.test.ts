@@ -150,7 +150,7 @@ test('does not block a warning and appends it to the tool result', () => {
     assert.ok(toolResult);
 
     const decision = toolCall(
-      writeEvent('c2', 'src/user.ts', 'const data = 1;\n'),
+      writeEvent('c2', 'src/user.ts', '// TODO: rename later\n'),
       { cwd } as never,
     );
     assert.equal(decision, undefined);
@@ -159,7 +159,7 @@ test('does not block a warning and appends it to the tool result', () => {
       content: { type: string; text: string }[];
     };
     assert.equal(enriched.content.length, 2);
-    assert.match(enriched.content[1]?.text ?? '', /clear-names/);
+    assert.match(enriched.content[1]?.text ?? '', /comments/);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
@@ -303,20 +303,26 @@ test('counts multiple violations of one rule in a single edit as one fire and ex
     toolResult(writeResultEvent('a4'));
 
     assert.equal(
-      toolCall(writeEvent('w1', 'src/warn.ts', 'const data = 1;\n'), { cwd } as never),
+      toolCall(writeEvent('w1', 'src/warn.ts', 'const temp = 1;\n'), { cwd } as never),
       undefined,
     );
     toolResult(writeResultEvent('w1'));
+
+    assert.equal(
+      toolCall(writeEvent('w3', 'src/note.ts', '// TODO: fix later\n'), { cwd } as never),
+      undefined,
+    );
+    toolResult(writeResultEvent('w3'));
 
     const status = readRulesStatus(api);
     assert.deepEqual(status?.degradedRules, ['Explicit any']);
     assert.deepEqual(status?.openNotes, [
       { target: 'src/any.ts', rules: ['Explicit any'] },
-      { target: 'src/warn.ts', rules: ['Clear names'] },
+      { target: 'src/note.ts', rules: ['Comments'] },
     ]);
 
     assert.equal(
-      toolCall(writeEvent('w2', 'src/warn.ts', 'const userCount = 1;\n'), { cwd } as never),
+      toolCall(writeEvent('w2', 'src/note.ts', 'const userCount = 1;\n'), { cwd } as never),
       undefined,
     );
     toolResult(writeResultEvent('w2'));

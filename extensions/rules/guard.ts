@@ -7,6 +7,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { resolveFileToolPath } from '../shared/file-path.ts';
 import { readFileIfExists } from '../shared/read-file.ts';
+import { isTestPath } from '../shared/source-path.ts';
 import {
   type OpenRuleNotes,
   registerRulesStatus,
@@ -103,6 +104,7 @@ export function registerRulesGuard(pi: ExtensionAPI, state: RulesState): void {
           mutation.language,
           mutation.source,
           mutation.lines,
+          { testFile: isTestPath(mutation.path) },
         );
     const decision = decideRules(state, violations);
     return applyRulesOutcome(state, event.toolCallId, mutation.path, {
@@ -137,6 +139,9 @@ export function registerRulesGuard(pi: ExtensionAPI, state: RulesState): void {
     if (pending.violations.length > 0) {
       const ruleSet = new Set<RuleId>();
       for (const item of pending.violations) {
+        if (item.severity === SEVERITY.hint) {
+          continue;
+        }
         ruleSet.add(item.ruleId);
       }
       state.openNotes.set(pending.path, ruleSet);

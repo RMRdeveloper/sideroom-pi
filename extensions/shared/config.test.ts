@@ -26,8 +26,14 @@ test('returns zero-config defaults when sideroom.json is absent', () => {
     const configPath = sideroomConfigPath(directory);
     const settings = loadSideroomSettings(configPath);
     assert.deepEqual(settings, {
-      guidelines: { ttlTurns: 1 },
-      review: { maxPasses: 2, skipWhenVerified: false },
+      guidelines: { ttlTurns: 0 },
+      review: {
+        maxPasses: 2,
+        skipWhenVerified: true,
+        nonTrivialSourceLines: 15,
+        unreviewedDiffLines: 80,
+        unreviewedDiffFiles: 3,
+      },
       jev: {
         endpoint: 'https://api.typesafe.ai/v1/systemone',
         model: 'jev-latest',
@@ -37,6 +43,8 @@ test('returns zero-config defaults when sideroom.json is absent', () => {
         timeoutMs: 3_000,
         maxRelatedFiles: 4,
         scanForConsumers: false,
+        reviewQuestions: false,
+        concurrency: 2,
         calibrate: false,
       },
     });
@@ -59,7 +67,13 @@ test('applies valid overrides from sideroom.json while preserving defaults for o
       JSON.stringify({
         jevApiKey: 'secret-key',
         guidelines: { ttlTurns: 3 },
-        review: { maxPasses: 1, skipWhenVerified: true },
+        review: {
+          maxPasses: 1,
+          skipWhenVerified: false,
+          nonTrivialSourceLines: 40,
+          unreviewedDiffLines: 200,
+          unreviewedDiffFiles: 6,
+        },
         jev: {
           endpoint: 'https://jev.example.test/v1/systemone',
           model: 'jev-2026-05',
@@ -69,6 +83,8 @@ test('applies valid overrides from sideroom.json while preserving defaults for o
           timeoutMs: 4500,
           maxRelatedFiles: 2,
           scanForConsumers: true,
+          reviewQuestions: true,
+          concurrency: 4,
           calibrate: true,
         },
       }),
@@ -76,7 +92,13 @@ test('applies valid overrides from sideroom.json while preserving defaults for o
 
     assert.deepEqual(loadSideroomSettings(configPath), {
       guidelines: { ttlTurns: 3 },
-      review: { maxPasses: 1, skipWhenVerified: true },
+      review: {
+        maxPasses: 1,
+        skipWhenVerified: false,
+        nonTrivialSourceLines: 40,
+        unreviewedDiffLines: 200,
+        unreviewedDiffFiles: 6,
+      },
       jev: {
         endpoint: 'https://jev.example.test/v1/systemone',
         model: 'jev-2026-05',
@@ -86,6 +108,8 @@ test('applies valid overrides from sideroom.json while preserving defaults for o
         timeoutMs: 4500,
         maxRelatedFiles: 2,
         scanForConsumers: true,
+        reviewQuestions: true,
+        concurrency: 4,
         calibrate: true,
       },
     });
@@ -94,8 +118,14 @@ test('applies valid overrides from sideroom.json while preserving defaults for o
 
 test('falls back to defaults and reports warnings for invalid override types', () => {
   const normalized = normalizeSideroomSettings({
-    guidelines: { ttlTurns: 0 },
-    review: { maxPasses: -1, skipWhenVerified: 'yes' },
+    guidelines: { ttlTurns: -1 },
+    review: {
+      maxPasses: -1,
+      skipWhenVerified: 'yes',
+      nonTrivialSourceLines: 1.5,
+      unreviewedDiffLines: -3,
+      unreviewedDiffFiles: 'many',
+    },
     jev: {
       endpoint: 'ftp://invalid.example.test',
       model: '   ',
@@ -105,12 +135,14 @@ test('falls back to defaults and reports warnings for invalid override types', (
       timeoutMs: 0,
       maxRelatedFiles: 1.5,
       scanForConsumers: 1,
+      reviewQuestions: 'no',
+      concurrency: 9,
       calibrate: null,
     },
   });
 
   assert.deepEqual(normalized.settings, DEFAULT_SIDEROOM_SETTINGS);
-  assert.equal(normalized.warnings.length, 12);
+  assert.equal(normalized.warnings.length, 17);
 });
 
 test('handles non-object root and non-object sections safely', () => {

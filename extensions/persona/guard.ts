@@ -32,7 +32,17 @@ import {
 const BLOCK_DEGRADE_AFTER = 3;
 const CLEAN_RESET_AFTER = 5;
 
-const STEER_LIMIT_PER_RUN = 3;
+const STEER_LIMIT_PER_RUN = 1;
+
+const TURN_OPENING_PROHIBITIONS: ReadonlySet<ProhibitionId> = new Set([
+  'ai-meta-commentary',
+  'flattery-and-filler',
+]);
+
+interface PendingProse {
+  readonly text: string;
+  readonly opensTurn: boolean;
+}
 
 interface ExtractedMutation {
   readonly path: string;
@@ -44,7 +54,7 @@ export interface PersonaGuardState {
   cleanMutations: number;
   steersThisRun: number;
   blocksThisRun: number;
-  pendingProse: string | undefined;
+  pendingProse: PendingProse | undefined;
 }
 
 export function createPersonaGuardState(): PersonaGuardState {
@@ -96,12 +106,17 @@ export function registerPersonaGuard(
       return undefined;
     }
 
-    state.pendingProse = formatSteer(violations);
+    state.pendingProse = {
+      text: formatSteer(violations),
+      opensTurn: violations.some((violation) =>
+        TURN_OPENING_PROHIBITIONS.has(violation.prohibition.id),
+      ),
+    };
     return undefined;
   });
 
   const pending = () =>
-    state.pendingProse !== undefined &&
+    state.pendingProse?.opensTurn === true &&
     state.steersThisRun < STEER_LIMIT_PER_RUN;
   const prepare = (ctx: ExtensionContext) => {
     if (
@@ -110,7 +125,7 @@ export function registerPersonaGuard(
     ) {
       return undefined;
     }
-    const content = state.pendingProse;
+    const content = state.pendingProse.text;
     state.pendingProse = undefined;
     state.steersThisRun += 1;
     report(ctx);

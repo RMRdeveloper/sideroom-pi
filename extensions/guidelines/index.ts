@@ -64,7 +64,7 @@ export default function registerGuidelines(
       ),
     }),
     exposure: 'model-only',
-    executionMode: 'sequential',
+    executionMode: 'parallel',
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
       const loadedPaths = new Set(readState.languageGuidesRead);
@@ -109,6 +109,10 @@ export default function registerGuidelines(
   });
 
   pi.on('session_compact', () => {
+    resetGuidelineReadState(readState);
+  });
+
+  pi.on('session_tree', () => {
     resetGuidelineReadState(readState);
   });
 }

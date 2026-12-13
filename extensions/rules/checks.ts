@@ -9,7 +9,7 @@ import {
 import { maskNonCode } from './lexer.ts';
 import type { AddedLine, RuleViolation } from './model.ts';
 
-const BANNED_ALTERNATION = 'data|info|temp|tmp|result|obj|val|x|arr';
+const BANNED_ALTERNATION = 'arr|info|obj|temp|tmp|val|x';
 const CONTROL_HEADER = /\b(?:if|else\s+if|for|while)\s*\(/g;
 const ELSE_KEYWORD = /\belse\b/g;
 const PYTHON_INLINE_SUITE =
@@ -68,6 +68,9 @@ const EXPLICIT_ANY_PATTERNS: readonly RegExp[] = [
 const SUPPRESSED_TYPE_ERRORS =
   /(?:^|\s)(?:\/\/|\/\*)\s*@ts-(?:ignore|nocheck)\b/;
 
+const FOCUSED_TEST =
+  /(?:^|[^\w.$])(?:it|test|describe|context|suite)\.only\s*\(|(?:^|[^\w.$])(?:fit|fdescribe|fcontext)\s*\(/;
+
 const TYPE_ALIAS = /\btype\s+[$\w]+(?:\s*<[^;=]*>)?\s*=/g;
 const ANY_TOKEN = /\bany\b/g;
 
@@ -81,12 +84,16 @@ const FUNCTION_PARAMS: readonly RegExp[] = [
 export function evaluateAddedLines(
   language: LanguageId,
   lines: readonly AddedLine[],
-  options: { readonly structural?: boolean } = {},
+  options: {
+    readonly structural?: boolean;
+    readonly testFile?: boolean;
+  } = {},
 ): RuleViolation[] {
   const violations: RuleViolation[] = [];
   const joined = lines.map((added) => added.text).join('\n');
   const code = maskNonCode(joined, language);
   const includeStructural = options.structural !== false;
+  const includeFocusedTests = options.testFile === true;
   const codeLines = code.split('\n');
   const usesBracedConditionals = supportsBracedConditionals(language);
   const usesExplicitAny = supportsExplicitAny(language);
@@ -124,6 +131,9 @@ export function evaluateAddedLines(
     collectClearNames(codeLine, violations);
     collectComments(commentLine, violations);
     collectDebugArtifacts(language, codeLine, violations);
+    if (includeFocusedTests) {
+      collectFocusedTests(codeLine, violations);
+    }
   }
 
   if (includeStructural) {
@@ -136,6 +146,7 @@ export function evaluateContextualChange(
   language: LanguageId,
   source: string,
   added: readonly AddedLine[],
+  options: { readonly testFile?: boolean } = {},
 ): RuleViolation[] {
   const normalizedSource = source.replaceAll('\r\n', '\n');
   const addedLineNumbers = new Set(added.map((line) => line.line));
@@ -149,7 +160,10 @@ export function evaluateContextualChange(
     text: commentLines[line.line - 1] ?? '',
   }));
   return dedupe([
-    ...evaluateAddedLines(language, contextualAdded, { structural: false }),
+    ...evaluateAddedLines(language, contextualAdded, {
+      structural: false,
+      testFile: options.testFile,
+    }),
     ...structuralFindings(language, normalizedSource, masked, addedLineNumbers),
   ]);
 }
@@ -622,6 +636,22 @@ function collectDebugArtifacts(
       ),
     );
   }
+}
+
+function collectFocusedTests(
+  added: AddedLine,
+  violations: RuleViolation[],
+): void {
+  if (!FOCUSED_TEST.test(added.text)) {
+    return;
+  }
+  violations.push(
+    violation(
+      'focused-tests',
+      '[focused-tests] Remove .only or a focused test call so the whole suite runs.',
+      added.line,
+    ),
+  );
 }
 
 function collectExplicitAny(

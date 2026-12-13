@@ -51,6 +51,12 @@ const EARLIER_ENTRY = {
   display: false,
 };
 
+const REVIEW_THRESHOLDS = {
+  nonTrivialSourceLines: 15,
+  unreviewedDiffLines: 80,
+  unreviewedDiffFiles: 3,
+} as const;
+
 function register(
   settings: SideroomSettings = DEFAULT_SIDEROOM_SETTINGS,
 ): Harness {
@@ -289,7 +295,11 @@ test('re-arms at most up to maxPasses when review edits files and never loops wi
 test('respects review.maxPasses = 1 when configured', async () => {
   const harness = register({
     ...DEFAULT_SIDEROOM_SETTINGS,
-    review: { maxPasses: 1, skipWhenVerified: false },
+    review: {
+      maxPasses: 1,
+      skipWhenVerified: false,
+      ...REVIEW_THRESHOLDS,
+    },
   });
   mutate(harness);
   await settle(harness);
@@ -301,7 +311,11 @@ test('respects review.maxPasses = 1 when configured', async () => {
 test('does not reset the review pass budget on streaming or extension input', async () => {
   const harness = register({
     ...DEFAULT_SIDEROOM_SETTINGS,
-    review: { maxPasses: 1, skipWhenVerified: false },
+    review: {
+      maxPasses: 1,
+      skipWhenVerified: false,
+      ...REVIEW_THRESHOLDS,
+    },
   });
   mutate(harness);
   await settle(harness);
@@ -321,7 +335,11 @@ test('does not reset the review pass budget on streaming or extension input', as
 test('re-arms after an idle user prompt and a new mutation', async () => {
   const harness = register({
     ...DEFAULT_SIDEROOM_SETTINGS,
-    review: { maxPasses: 1, skipWhenVerified: false },
+    review: {
+      maxPasses: 1,
+      skipWhenVerified: false,
+      ...REVIEW_THRESHOLDS,
+    },
   });
   mutate(harness);
   await settle(harness);
@@ -398,7 +416,11 @@ test('pulls buffered Jev notes at settle and confirms delivery', async () => {
 test('skips review continuation when skipWhenVerified is enabled and everything is clean and green', async () => {
   const harness = register({
     ...DEFAULT_SIDEROOM_SETTINGS,
-    review: { maxPasses: 2, skipWhenVerified: true },
+    review: {
+      maxPasses: 2,
+      skipWhenVerified: true,
+      ...REVIEW_THRESHOLDS,
+    },
   });
   registerCheckStatus(harness.api, () => ({
     command: 'npm run check',
@@ -417,7 +439,11 @@ test('skips review continuation when skipWhenVerified is enabled and everything 
 test('still sends review when skipWhenVerified is enabled but open mechanical notes exist', async () => {
   const harness = register({
     ...DEFAULT_SIDEROOM_SETTINGS,
-    review: { maxPasses: 2, skipWhenVerified: true },
+    review: {
+      maxPasses: 2,
+      skipWhenVerified: true,
+      ...REVIEW_THRESHOLDS,
+    },
   });
   registerCheckStatus(harness.api, () => ({
     command: 'npm run check',

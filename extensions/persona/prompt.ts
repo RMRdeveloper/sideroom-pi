@@ -28,7 +28,7 @@ Never: ${PROHIBITION_SUMMARY}
 ${ENFORCEMENT_SUMMARY}
 Examples:
 ${PERSONA_EXAMPLES.join('\n')}
-Before the first substantial explanation, findings report, implementation summary, or user-facing documentation, call ${PERSONA_TOOL_NAME} or read ${PERSONA_SKILL_PATH}; reuse the complete guide while it remains in context.
+The complete guide is at ${PERSONA_SKILL_PATH}; call ${PERSONA_TOOL_NAME} only when the reminder above is not enough.
 Before sending prose, check: outcome first, necessary terms explained, no repetition or invented labels. Preserve evidence and requested detail.`;
 
 export function appendPersonaReminder(systemPrompt: string): string {
