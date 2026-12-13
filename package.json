@@ -24,6 +24,7 @@
     "format:check": "eslint extensions assets/visual-context/browser scripts commitlint.config.mjs eslint.config.mjs package.json tsconfig.json .changeset/config.json",
     "preview": "node scripts/render-preview.mjs",
     "cache:report": "node scripts/cache-report.mjs",
+    "turn:report": "node scripts/turn-report.mjs",
     "package:browser": "node scripts/package-browser.mjs",
     "check:if-blocks": "node scripts/check-if-blocks.mjs",
     "check:skills": "node scripts/check-skills.mjs",
