@@ -408,12 +408,14 @@ test('formats batched advisory notes with model and framing', () => {
       ruleId: 'guard-clauses',
       probability: 0.94,
       model: 'jev-1.13.0',
+      dependencies: [],
     },
     {
       path: 'src/b.ts',
       ruleId: 'fail-fast',
       probability: 0.82,
       model: 'jev-1.13.0',
+      dependencies: [],
     },
   ]);
   assert.match(rendered, /model jev-1\.13\.0, advisory, never a gate/);

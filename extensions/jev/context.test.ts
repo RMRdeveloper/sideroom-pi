@@ -404,3 +404,50 @@ test('skips related files when maxRelatedFiles is zero', () => {
     assert.equal(state?.context.partial, true);
   });
 });
+
+test('uses direct imports and nearby tests without scanning the project', () => {
+  withProject((root) => {
+    const body = "import './helper';\nexport const main = true;";
+    add(root, 'src/main.ts', body);
+    add(root, 'src/helper.ts', 'export const helper = true;');
+    add(root, 'src/consumer.ts', "import './main';");
+    add(root, 'src/__tests__/main.test.ts', "import '../main';");
+
+    const state = buildContextualState(
+      root,
+      'src/main.ts',
+      body,
+      'write',
+      [{ line: 2, text: 'export const main = true;' }],
+      { scanForConsumers: false },
+    );
+
+    assert.deepEqual(
+      state?.context.files.map((file) => [file.path, file.relation]),
+      [
+        ['src/__tests__/main.test.ts', 'test'],
+        ['src/helper.ts', 'imported'],
+      ],
+    );
+  });
+});
+
+test('finds the source a nearby test covers', () => {
+  withProject((root) => {
+    const body = "import './main';\nimport { expect } from 'node:test';";
+    add(root, 'src/main.ts', 'export const main = true;');
+    add(root, 'src/tests/main.test.ts', body);
+
+    const state = buildContextualState(
+      root,
+      'src/tests/main.test.ts',
+      body,
+      'write',
+      [],
+      { scanForConsumers: false },
+    );
+
+    assert.equal(state?.context.files[0]?.path, 'src/main.ts');
+    assert.equal(state?.context.files[0]?.relation, 'imported');
+  });
+});

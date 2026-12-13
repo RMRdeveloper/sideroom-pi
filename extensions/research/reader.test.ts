@@ -287,3 +287,77 @@ test('preserves lines at the length limit and marks longer lines', async () => {
     assert.equal(await reader.read('lines.txt'), `1: ${'a'.repeat(2_000)}\n2: ${'b'.repeat(2_000)} [line truncated]`);
   });
 });
+
+test('finds literal text inside one directory with bounded results', async () => {
+  await withProject(async (root) => {
+    await mkdir(join(root, 'src', 'nested'), { recursive: true });
+    await writeFile(join(root, 'src', 'a.ts'), 'const target = 1;');
+    await writeFile(join(root, 'src', 'nested', 'b.ts'), 'const other = 2;\nconst target = 3;');
+    await writeFile(join(root, 'outside.ts'), 'const target = 4;');
+    const reader = await createResearchReader(root);
+
+    const found = await reader.grep({ path: 'src', text: 'target' });
+
+    assert.match(found, /"src\/a\.ts": 1: const target = 1;/u);
+    assert.match(found, /"src\/nested\/b\.ts": 2: const target = 3;/u);
+    assert.doesNotMatch(found, /outside\.ts/u);
+  });
+});
+
+test('skips build output, ignored paths, binaries and symbolic links', async () => {
+  await withProject(async (root) => {
+    await mkdir(join(root, 'src'), { recursive: true });
+    await mkdir(join(root, 'node_modules', 'dep'), { recursive: true });
+    await mkdir(join(root, 'generated'), { recursive: true });
+    await writeFile(join(root, 'src', 'a.ts'), 'const target = 1;');
+    await writeFile(join(root, 'node_modules', 'dep', 'index.ts'), 'const target = 2;');
+    await writeFile(join(root, 'generated', 'out.ts'), 'const target = 3;');
+    await writeFile(join(root, 'binary.ts'), Buffer.from([0, 116, 97, 114, 103, 101, 116]));
+    await writeFile(join(root, '.gitignore'), 'generated/\n');
+    await symlink(join(root, 'src', 'a.ts'), join(root, 'linked.ts'));
+    const reader = await createResearchReader(root);
+
+    const found = await reader.grep({ path: '.', text: 'target' });
+
+    assert.match(found, /a\.ts/u);
+    assert.doesNotMatch(found, /node_modules|generated|binary|linked/u);
+  });
+});
+
+test('reports the scope of an empty search instead of claiming absence', async () => {
+  await withProject(async (root) => {
+    await writeFile(join(root, 'a.ts'), 'const value = 1;');
+    const reader = await createResearchReader(root);
+
+    const found = await reader.grep({ path: '.', text: 'missing' });
+
+    assert.match(found, /No matches for "missing" in "\.": searched 1 file/u);
+    assert.match(found, /does not prove absence/u);
+  });
+});
+
+test('rejects an empty or oversized search text', async () => {
+  await withProject(async (root) => {
+    const reader = await createResearchReader(root);
+    await assert.rejects(reader.grep({ path: '.', text: '' }), /must not be empty/u);
+    await assert.rejects(
+      reader.grep({ path: '.', text: 'x'.repeat(201) }),
+      /at most 200 characters/u,
+    );
+  });
+});
+
+test('records evidence for files the search matched', async () => {
+  await withProject(async (root) => {
+    await writeFile(join(root, 'src.ts'), 'const target = 1;');
+    await writeFile(join(root, 'other.ts'), 'const value = 1;');
+    const seen: string[] = [];
+    const reader = await createResearchReader(root, {
+      onRead: (evidence) => seen.push(evidence.path),
+    });
+
+    await reader.grep({ path: '.', text: 'target' });
+
+    assert.deepEqual(seen, ['src.ts']);
+  });
+});

@@ -30,10 +30,12 @@ import {
 
 export default function registerJev(pi: ExtensionAPI): void {
   const configPath = configPathFor(getAgentDir());
-  const guardState = createJevGuardState();
+  const readSettings = () => loadSideroomSettings(configPath);
+  const guardState = createJevGuardState(
+    () => readSettings().jev.concurrency,
+  );
 
   const readKey = () => resolveApiKey(process.env, configPath);
-  const readSettings = () => loadSideroomSettings(configPath);
 
   const currentStatus = (): JevStatus => {
     const key = readKey()?.key;

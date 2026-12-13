@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, opendir, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import ignore, { type Ignore } from 'ignore';
 
 const GIT_METADATA = '.git';
 const MAX_FILE_BYTES = 64_000;
@@ -9,6 +10,34 @@ const MAX_DIRECTORY_ENTRIES = 200;
 const MAX_SCANNED_ENTRIES = 1_024;
 const MAX_LINE_LENGTH = 2_000;
 const MAX_LINES = 200;
+const MAX_GREP_FILES = 200;
+const MAX_GREP_MATCHES = 50;
+const MAX_GREP_MATCHES_PER_FILE = 5;
+const MAX_GREP_SEARCH_CHARS = 200;
+const MAX_GREP_MESSAGE_CHARS = 300;
+const GREP_IGNORE_FILE = '.gitignore';
+const GREP_SKIPPED_DIRECTORIES = new Set([
+  GIT_METADATA,
+  'node_modules',
+  'dist',
+  'build',
+  'coverage',
+  'target',
+  'vendor',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.next',
+  '.cache',
+]);
+
+function normalizeSearchRoot(path: string): string {
+  const withoutPrefix = path.replace(/^\.\/+/u, '');
+  if (withoutPrefix === '.' || withoutPrefix === './') {
+    return '';
+  }
+  return withoutPrefix.replace(/\/+$/u, '');
+}
 
 function allowedName(name: string): boolean {
   return name !== GIT_METADATA && ![...name].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
@@ -176,11 +205,33 @@ export interface ResearchLines {
   readonly hasMore: boolean;
 }
 
+export interface ResearchGrepRequest {
+  readonly path: string;
+  readonly text: string;
+  readonly signal?: AbortSignal;
+}
+
+interface ResearchDirectoryEntry {
+  readonly name: string;
+  readonly directory: boolean;
+}
+
+interface ResearchDirectoryScan {
+  readonly entries: readonly ResearchDirectoryEntry[];
+  readonly truncated: boolean;
+}
+
+interface ResearchGrepOutcome {
+  readonly matches: readonly string[];
+  readonly skipped: string | undefined;
+}
+
 export interface ResearchReader {
   list(path: string, signal?: AbortSignal): Promise<string>;
   read(path: string, signal?: AbortSignal): Promise<string>;
   readRange(request: ResearchReadRange): Promise<string>;
   readLines(request: ResearchReadRange): Promise<ResearchLines>;
+  grep(request: ResearchGrepRequest): Promise<string>;
 }
 
 function formatResearchLines({ lines, offset, hasMore }: ResearchLines): string {
@@ -241,6 +292,286 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
     }
   }
 
+  async function readDirectoryEntries(
+    directory: FileHandle,
+    signal?: AbortSignal,
+  ): Promise<ResearchDirectoryScan> {
+    const stream = await opendir(`/proc/self/fd/${String(directory.fd)}`);
+    const entries: ResearchDirectoryEntry[] = [];
+    let visited = 0;
+    let truncated = false;
+    for await (const entry of stream) {
+      signal?.throwIfAborted();
+      if (visited >= MAX_SCANNED_ENTRIES) {
+        truncated = true;
+        break;
+      }
+      visited += 1;
+      if (!allowedName(entry.name) || entry.isSymbolicLink()) {
+        continue;
+      }
+      entries.push({ name: entry.name, directory: entry.isDirectory() });
+    }
+    entries.sort((left, right) =>
+      left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+    );
+    if (entries.length > MAX_DIRECTORY_ENTRIES) {
+      return {
+        entries: entries.slice(0, MAX_DIRECTORY_ENTRIES),
+        truncated: true,
+      };
+    }
+    return { entries, truncated };
+  }
+
+  async function readTextIfPresent(
+    filePath: string,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    let file: FileHandle;
+    try {
+      file = await openResearchPath({
+        root,
+        path: filePath,
+        directory: false,
+        signal,
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof Error) {
+        return undefined;
+      }
+      throw error;
+    }
+    try {
+      const identity = await file.stat();
+      if (!identity.isFile() || identity.size > MAX_FILE_BYTES) {
+        return undefined;
+      }
+      const bytes = await readBoundedFile(file, signal);
+      if (bytes.includes(0)) {
+        return undefined;
+      }
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch (error) {
+        if (error instanceof TypeError) {
+          return undefined;
+        }
+        throw error;
+      }
+    } finally {
+      await file.close();
+    }
+  }
+
+  async function readIgnorePatterns(
+    directoryPath: string,
+    signal?: AbortSignal,
+  ): Promise<readonly string[]> {
+    const ignorePath =
+      directoryPath === ''
+        ? GREP_IGNORE_FILE
+        : `${directoryPath}/${GREP_IGNORE_FILE}`;
+    const body = await readTextIfPresent(ignorePath, signal);
+    if (body === undefined) {
+      return [];
+    }
+    const prefix = directoryPath === '' ? '' : `${directoryPath}/`;
+    const rules: string[] = [];
+    for (const line of body.split(/\r?\n/u)) {
+      const trimmed = line.trim();
+      if (trimmed.length === 0 || trimmed.startsWith('#')) {
+        continue;
+      }
+      const negative = trimmed.startsWith('!');
+      const pattern = (negative ? trimmed.slice(1) : trimmed).replace(
+        /^\//u,
+        '',
+      );
+      rules.push(`${negative ? '!' : ''}${prefix}${pattern}`);
+    }
+    return rules;
+  }
+
+  async function searchFileForText({
+    filePath,
+    text,
+    signal,
+  }: {
+    readonly filePath: string;
+    readonly text: string;
+    readonly signal?: AbortSignal;
+  }): Promise<ResearchGrepOutcome> {
+    let file: FileHandle;
+    try {
+      file = await openResearchPath({
+        root,
+        path: filePath,
+        directory: false,
+        signal,
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        matches: [],
+        skipped: `${JSON.stringify(filePath)}: could not read: ${message.slice(0, MAX_GREP_MESSAGE_CHARS)}`,
+      };
+    }
+    try {
+      const identity = await file.stat();
+      if (!identity.isFile() || identity.size > MAX_FILE_BYTES) {
+        return { matches: [], skipped: undefined };
+      }
+      const bytes = await readBoundedFile(file, signal);
+      if (bytes.includes(0)) {
+        return { matches: [], skipped: undefined };
+      }
+      let body: string;
+      try {
+        body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch (error) {
+        if (error instanceof TypeError) {
+          return { matches: [], skipped: undefined };
+        }
+        throw error;
+      }
+      const matches: string[] = [];
+      for (const [index, line] of body.split('\n').entries()) {
+        if (!line.includes(text)) {
+          continue;
+        }
+        const shown =
+          line.length > MAX_GREP_MESSAGE_CHARS
+            ? `${line.slice(0, MAX_GREP_MESSAGE_CHARS)} [line shortened]`
+            : line;
+        matches.push(
+          `${JSON.stringify(filePath)}: ${String(index + 1)}: ${shown}`,
+        );
+        if (matches.length >= MAX_GREP_MATCHES_PER_FILE) {
+          break;
+        }
+      }
+      if (matches.length > 0) {
+        options.onRead?.({
+          path: relative(root.path, resolve(root.path, filePath))
+            .split(sep)
+            .join('/'),
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        });
+      }
+      return { matches, skipped: undefined };
+    } finally {
+      await file.close();
+    }
+  }
+
+  async function grep({
+    path: searchPath,
+    text,
+    signal,
+  }: ResearchGrepRequest): Promise<string> {
+    if (text.length === 0) {
+      throw new Error('The search text must not be empty.');
+    }
+    if (text.length > MAX_GREP_SEARCH_CHARS) {
+      throw new Error(
+        `The search text must be at most ${String(MAX_GREP_SEARCH_CHARS)} characters.`,
+      );
+    }
+
+    const matches: string[] = [];
+    const skipped: string[] = [];
+    let searched = 0;
+    let limited = false;
+    const pending: { directory: string; patterns: readonly string[] }[] = [
+      { directory: normalizeSearchRoot(searchPath), patterns: [] },
+    ];
+
+    while (pending.length > 0 && !limited) {
+      signal?.throwIfAborted();
+      const current = pending.shift();
+      if (current === undefined) {
+        break;
+      }
+      const patterns = [
+        ...current.patterns,
+        ...(await readIgnorePatterns(current.directory, signal)),
+      ];
+      const matcher: Ignore = ignore().add([...patterns]);
+      const directory = await openResearchPath({
+        root,
+        path: current.directory,
+        directory: true,
+        signal,
+      });
+      let scan: ResearchDirectoryScan;
+      try {
+        scan = await readDirectoryEntries(directory, signal);
+      } finally {
+        await directory.close();
+      }
+      if (scan.truncated) {
+        limited = true;
+      }
+
+      for (const entry of scan.entries) {
+        signal?.throwIfAborted();
+        const childPath =
+          current.directory === ''
+            ? entry.name
+            : `${current.directory}/${entry.name}`;
+        if (entry.directory) {
+          if (
+            GREP_SKIPPED_DIRECTORIES.has(entry.name) ||
+            matcher.ignores(`${childPath}/`)
+          ) {
+            continue;
+          }
+          pending.push({ directory: childPath, patterns });
+          continue;
+        }
+        if (matcher.ignores(childPath)) {
+          continue;
+        }
+        if (searched >= MAX_GREP_FILES) {
+          limited = true;
+          break;
+        }
+        searched += 1;
+        const outcome = await searchFileForText({
+          filePath: childPath,
+          text,
+          signal,
+        });
+        if (outcome.skipped !== undefined) {
+          skipped.push(outcome.skipped);
+          continue;
+        }
+        matches.push(...outcome.matches);
+        if (matches.length >= MAX_GREP_MATCHES) {
+          limited = true;
+          break;
+        }
+      }
+    }
+
+    const scope = `${JSON.stringify(searchPath)}: searched ${String(searched)} ${searched === 1 ? 'file' : 'files'}`;
+    const lines = [...matches, ...skipped];
+    if (matches.length === 0) {
+      lines.push(
+        `No matches for ${JSON.stringify(text)} in ${scope}. A search within this scope does not prove absence.`,
+      );
+    }
+    if (limited) {
+      lines.push(
+        `Stopped after ${String(searched)} files or ${String(MAX_GREP_MATCHES)} matches; the rest of the subtree was not searched.`,
+      );
+    }
+    return lines.join('\n');
+  }
+
   return {
     async list(path, signal) {
       signal?.throwIfAborted();
@@ -258,5 +589,6 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
       return formatResearchLines(await readLines(request));
     },
     readLines,
+    grep,
   };
 }

@@ -128,7 +128,9 @@ export interface JevGuardDependencies {
   readonly loadSettings?: () => SideroomSettings;
 }
 
-export function createJevGuardState(): JevGuardState {
+export function createJevGuardState(
+  concurrency: () => number = () => 1,
+): JevGuardState {
   return {
     halted: undefined,
     transientFailures: 0,
@@ -137,7 +139,7 @@ export function createJevGuardState(): JevGuardState {
     lastKeyFingerprint: undefined,
     calls: 0,
     turn: 0,
-    queue: new JevReviewQueue(),
+    queue: new JevReviewQueue(concurrency),
     evidence: createWorkflowEvidence(),
     pending: new Map(),
     notedThisTurn: new Set(),
@@ -292,6 +294,7 @@ export function registerJevGuard(
       state.queue.invalidate(pending.relativePath);
       state.queue.invalidate('sideroom_todo');
       clearBufferedNotesForPath(state, pending.relativePath);
+      clearBufferedNotesForPath(state, 'sideroom_todo');
       state.metrics.mutation(pending.relativePath, state.turn);
       coverageVersions.set(
         ctx.cwd,
@@ -329,7 +332,10 @@ export function registerJevGuard(
         startedChecks,
         coverageVersions,
         evidence: state.evidence,
-        invalidate: () => state.queue.invalidate('sideroom_todo'),
+        invalidate: () => {
+          state.queue.invalidate('sideroom_todo');
+          clearBufferedNotesForPath(state, 'sideroom_todo');
+        },
       });
       return undefined;
     }
@@ -343,6 +349,7 @@ export function registerJevGuard(
     let sourcePaths: readonly string[] = [];
     if (event.toolName === 'sideroom_ask') {
       if (
+        !settings.jev.reviewQuestions ||
         typeof event.details !== 'object' ||
         event.details === null ||
         !('cancelled' in event.details) ||
@@ -467,7 +474,11 @@ export function registerJevGuard(
           return undefined;
         }
         if (isCodeReview) {
-          bufferCodeNotes(state, subject, fresh, attempt.model);
+          bufferCodeNotes(state, subject, fresh, attempt.model, sourcePaths);
+          return undefined;
+        }
+        if (subject === 'sideroom_todo') {
+          bufferNotes(state, subject, fresh, attempt.model, sourcePaths);
           return undefined;
         }
         markNoted(state, subject, fresh);
@@ -482,7 +493,9 @@ export function registerJevGuard(
 }
 
 function clearBufferedNotesForPath(state: JevGuardState, path: string): void {
-  state.bufferedNotes = state.bufferedNotes.filter((note) => note.path !== path);
+  state.bufferedNotes = state.bufferedNotes.filter(
+    (note) => note.path !== path && !note.dependencies.includes(path),
+  );
 }
 
 function bufferCodeNotes(
@@ -490,6 +503,17 @@ function bufferCodeNotes(
   path: string,
   findings: readonly JevFinding[],
   model: string | undefined,
+  dependencies: readonly string[],
+): void {
+  bufferNotes(state, path, findings, model, dependencies);
+}
+
+function bufferNotes(
+  state: JevGuardState,
+  path: string,
+  findings: readonly JevFinding[],
+  model: string | undefined,
+  dependencies: readonly string[],
 ): void {
   clearBufferedNotesForPath(state, path);
   for (const finding of findings) {
@@ -498,6 +522,7 @@ function bufferCodeNotes(
       ruleId: finding.ruleId,
       probability: finding.probability,
       model,
+      dependencies,
     });
   }
 }

@@ -1,5 +1,11 @@
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { extname, join, posix, relative, sep } from 'node:path';
+import {
+  type Dirent,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { extname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import ignore from 'ignore';
 import { LANGUAGE, languageForPath } from '../rules/catalog.ts';
 import {
@@ -16,8 +22,31 @@ const MAX_RELATED_FILES = 4;
 const MAX_SCAN_FILES = 1_024;
 const MAX_SCAN_DEPTH = 10;
 const MAX_CANDIDATE_BYTES = 32_000;
+const MAX_NEARBY_ENTRIES = 200;
 const IGNORE_FILES = ['.gitignore', '.ignore', '.fdignore'] as const;
 const SKIP_DIRECTORIES = new Set(['node_modules', 'dist', 'build', 'coverage']);
+
+const IMPORT_EXTENSIONS = [
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.py',
+  '.go',
+  '.rs',
+  '.php',
+  '.java',
+] as const;
+
+const IMPORT_INDEX_STEMS = ['/index', '/mod', '/__init__'] as const;
+
+const NEARBY_DIRECTORIES = ['', '__tests__', 'tests', 'test'] as const;
+
+const TEST_DIRECTORY_NAMES = new Set(['__tests__', 'tests', 'test']);
 
 const RELATIVE_IMPORT_PATTERNS: readonly RegExp[] = [
   /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:\{[^}]*\}|[^\n;]+)\s*from\s*['"](\.[^'"]+)['"]/gmu,
@@ -160,7 +189,10 @@ export function buildContextualState(
     return stateFitsBudget(state, model) ? state : undefined;
   }
 
-  const scan = scanSourceFiles(root, path);
+  const scan = scanForConsumers
+    ? scanSourceFiles(root, path)
+    : directCandidates({ root, path, imported });
+  const isRelatedTest = scanForConsumers ? isCompanionTest : isNearbyTest;
   const related: JevRelatedFile[] = [];
   let partial = scan.partial;
   const matches = scan.candidates
@@ -172,8 +204,8 @@ export function buildContextualState(
           references(candidate.path, candidate.body, aliases),
           path,
         );
-      const companionTest = isCompanionTest(path, candidate.path);
-      const testedSource = isCompanionTest(candidate.path, path);
+      const companionTest = isRelatedTest(path, candidate.path);
+      const testedSource = isRelatedTest(candidate.path, path);
       if (
         !importedByTarget &&
         !consumesTarget &&
@@ -621,5 +653,187 @@ function isCompanionTest(source: string, candidate: string): boolean {
     testStem === `${stem}_test` ||
     testStem === `test_${stem}` ||
     testStem === `${stem}Test`
+  );
+}
+
+function isNearbyTest(source: string, candidate: string): boolean {
+  if (isTestPath(source) || !isTestPath(candidate)) {
+    return false;
+  }
+  const stem = posix.basename(source, extname(source));
+  const testStem = posix.basename(candidate, extname(candidate));
+  if (
+    testStem !== `${stem}.test` &&
+    testStem !== `${stem}.spec` &&
+    testStem !== `${stem}_test` &&
+    testStem !== `test_${stem}` &&
+    testStem !== `${stem}Test`
+  ) {
+    return false;
+  }
+  const sourceDirectory = posix.dirname(source);
+  const candidateDirectory = posix.dirname(candidate);
+  if (sourceDirectory === candidateDirectory) {
+    return true;
+  }
+  return (
+    TEST_DIRECTORY_NAMES.has(posix.basename(candidateDirectory)) &&
+    posix.dirname(candidateDirectory) === sourceDirectory
+  );
+}
+
+function directCandidates({
+  root,
+  path,
+  imported,
+}: {
+  readonly root: string;
+  readonly path: string;
+  readonly imported: ReadonlySet<string>;
+}): ScanResult {
+  const candidates: Candidate[] = [];
+  const seen = new Set<string>([path]);
+  let partial = false;
+
+  for (const name of imported) {
+    const resolved = resolveImportedCandidate(root, name);
+    if (resolved === undefined) {
+      partial = true;
+      continue;
+    }
+    if (seen.has(resolved.path)) {
+      continue;
+    }
+    seen.add(resolved.path);
+    candidates.push(resolved);
+  }
+
+  for (const candidate of nearbyTestCandidates(root, path)) {
+    if (seen.has(candidate.path)) {
+      continue;
+    }
+    seen.add(candidate.path);
+    candidates.push(candidate);
+  }
+
+  return { candidates, partial };
+}
+
+function resolveImportedCandidate(
+  root: string,
+  name: string,
+): Candidate | undefined {
+  if (name.length === 0 || name.startsWith('..') || isAbsolute(name)) {
+    return undefined;
+  }
+  for (const path of importProbePaths(name)) {
+    const candidate = readCandidate(root, path);
+    if (candidate !== undefined) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function importProbePaths(name: string): readonly string[] {
+  if (IMPORT_EXTENSIONS.some((extension) => name.endsWith(extension))) {
+    return [name];
+  }
+  const paths: string[] = [];
+  for (const extension of IMPORT_EXTENSIONS) {
+    paths.push(`${name}${extension}`);
+  }
+  for (const extension of IMPORT_EXTENSIONS) {
+    for (const stem of IMPORT_INDEX_STEMS) {
+      paths.push(`${name}${stem}${extension}`);
+    }
+  }
+  return paths;
+}
+
+function nearbyTestCandidates(root: string, editedPath: string): Candidate[] {
+  const directory = posix.dirname(editedPath);
+  const parent = posix.dirname(directory);
+  const directories = new Set<string>();
+  for (const base of [directory, parent]) {
+    for (const name of NEARBY_DIRECTORIES) {
+      directories.add(name === '' ? base : posix.join(base, name));
+    }
+  }
+
+  const candidates: Candidate[] = [];
+  for (const current of directories) {
+    for (const candidatePath of listFiles(root, current)) {
+      if (candidatePath === editedPath) {
+        continue;
+      }
+      if (
+        !isNearbyTest(editedPath, candidatePath) &&
+        !isNearbyTest(candidatePath, editedPath)
+      ) {
+        continue;
+      }
+      const candidate = readCandidate(root, candidatePath);
+      if (candidate !== undefined) {
+        candidates.push(candidate);
+      }
+    }
+  }
+  return candidates;
+}
+
+function listFiles(root: string, directory: string): readonly string[] {
+  if (directory.startsWith('..') || isAbsolute(directory)) {
+    return [];
+  }
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(join(root, directory), { withFileTypes: true });
+  } catch (error) {
+    if (isMissingPath(error)) {
+      return [];
+    }
+    throw error;
+  }
+  return entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name)
+    .sort(compareText)
+    .slice(0, MAX_NEARBY_ENTRIES)
+    .map((name) => posix.join(directory, name));
+}
+
+function readCandidate(
+  root: string,
+  relativePath: string,
+): Candidate | undefined {
+  if (
+    relativePath.startsWith('..') ||
+    isAbsolute(relativePath) ||
+    isSensitivePath(relativePath) ||
+    languageForPath(relativePath) === LANGUAGE.generic
+  ) {
+    return undefined;
+  }
+  const absolute = join(root, relativePath);
+  try {
+    const stats = statSync(absolute);
+    if (!stats.isFile() || stats.size > MAX_CANDIDATE_BYTES) {
+      return undefined;
+    }
+    return { path: relativePath, body: readFileSync(absolute, 'utf8') };
+  } catch (error) {
+    if (isMissingPath(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function isMissingPath(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'ENOTDIR')
   );
 }

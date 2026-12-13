@@ -322,6 +322,7 @@ export interface JevNote {
   readonly ruleId: string;
   readonly probability: number;
   readonly model: string | undefined;
+  readonly dependencies: readonly string[];
 }
 
 export interface ReadFindingsOptions {

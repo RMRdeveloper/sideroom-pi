@@ -145,6 +145,13 @@ function handlerOf(harness: Harness, name: string): EventHandler {
   return handler;
 }
 
+function enableQuestionReview(harness: Harness): void {
+  harness.settings = {
+    ...harness.settings,
+    jev: { ...harness.settings.jev, reviewQuestions: true },
+  };
+}
+
 function callTool(
   harness: Harness,
   toolName: string,
@@ -576,8 +583,44 @@ const boardInput = {
   patches: [{ id: 'implementation', status: 'completed' }],
 };
 
+test('does not review questionnaire wording unless it is enabled', async () => {
+  await withHarness(async (harness) => {
+    await workflowResult(harness, {
+      toolName: 'sideroom_ask',
+      input: askInput,
+      details: { cancelled: false },
+    });
+    assert.equal(harness.requests.length, 0);
+  });
+});
+
+test('drops a buffered note when a file it was built from changes', async () => {
+  await withHarness(async (harness) => {
+    const testPath = join(harness.cwd, 'src/example.test.ts');
+    mkdirSync(dirname(testPath), { recursive: true });
+    writeFileSync(testPath, "import './example';");
+    harness.transport = async () => ({
+      status: 200,
+      text: '{"answers":{"would-reject":{"noul":0.9},"test-quality":{"noul":0.95}}}',
+    });
+
+    await writeFile(harness);
+    assert.equal(harness.hasPendingCodeNotes(), true);
+
+    harness.transport = async () => ({ status: 200, text: '{"answers":{}}' });
+    await writeFile(harness, {
+      path: 'src/example.test.ts',
+      content: "import './example';\nexport const extra = true;",
+      toolCallId: 'w2',
+    });
+
+    assert.equal(harness.hasPendingCodeNotes(), false);
+  });
+});
+
 test('reviews successful questionnaires without sending user answers or changing their result', async () => {
   await withHarness(async (harness) => {
+    enableQuestionReview(harness);
     harness.transport = async () => ({
       status: 200,
       text: '{"answers":{"would-reject":{"noul":0.9},"question-options":{"noul":0.95}}}',
@@ -688,7 +731,7 @@ test('reviews completed tasks against bounded source and check status, excluding
       harness.requests[1]?.body ?? '',
       /private logs|npm run check/,
     );
-    assert.match(harness.notes[0] ?? '', /board-completion/);
+    assert.match(harness.pullCodeNotes() ?? '', /board-completion/);
     await workflowResult(harness, {
       toolName: 'sideroom_todo',
       input: boardInput,
@@ -722,6 +765,7 @@ test('deletion-only edits invalidate cached file evidence and passed checks with
 
 test('does not await HTTP in tool_result and collects the result at settle', async () => {
   await withHarness(async (harness) => {
+    enableQuestionReview(harness);
     let release: () => void = () => { throw new Error('response gate missing'); };
     const pending = new Promise<void>((resolve) => { release = resolve; });
     harness.transport = async () => {
@@ -750,6 +794,7 @@ test('does not await HTTP in tool_result and collects the result at settle', asy
 
 test('a session reset discards a late HTTP result even when transport ignores cancellation', async () => {
   await withHarness(async (harness) => {
+    enableQuestionReview(harness);
     let release: () => void = () => { throw new Error('response gate missing'); };
     const pending = new Promise<void>((resolve) => { release = resolve; });
     harness.transport = async () => {
