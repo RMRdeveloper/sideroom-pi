@@ -79,11 +79,12 @@ section without changing the result.
 `sideroom_persona` takes no arguments and returns the complete packaged
 `SKILL.md`, including the Do/Don't examples and activation contract. It formerly
 returned only a catalog summary, leaving the examples unloaded. The reminder
-asks for this guide before the first substantial explanation, findings report,
-implementation summary, or user-facing documentation, reuses it while in
-context, and asks for an internal wording check before sending prose. This is
-model guidance, not a tool-call gate. With one voice there is nothing to
-select, so the tool has no action parameter.
+names the packaged guide and says to call the tool only when the reminder itself
+is not enough, then asks for an internal wording check before sending prose.
+Loading the guide therefore costs a turn only when the agent decides it needs
+more than the reminder, which already carries the rules, the prohibitions, and
+the two examples. This is model guidance, not a tool-call gate. With one voice
+there is nothing to select, so the tool has no action parameter.
 
 ## Enforcement
 
@@ -96,11 +97,15 @@ select, so the tool has no action parameter.
   after degradation the mutation passes and a steer asks for a corrective edit.
 - **Prose.** `message_end` retains a correction only for the latest successful
   final assistant response (`stopReason: 'stop'`). A later clean response,
-  tool-use response, error, or cancellation clears it. At a completed, quiet
-  `agent_before_settle`, the correction joins an existing review/check
-  continuation through the shared settle supplement event. If no other stage
-  continues and the final response still violates the rules, persona requests
-  its own bounded correction. Aborts and queued messages do not consume it.
+  tool-use response, error, or cancellation clears it. Before scanning,
+  `withoutCodeExamples` blanks fenced code blocks and inline code, so quoting a
+  log, a test summary, or a regex from the response never counts as a
+  decorative symbol. At a completed, quiet `agent_before_settle`, the correction
+  joins an existing review/check continuation through the shared settle
+  supplement event. Persona opens its own bounded correction only for
+  `ai-meta-commentary` and `flattery-and-filler`, the two prohibitions that
+  misrepresent the work itself; a decorative symbol or a hedging phrase waits
+  for a continuation that is already necessary.
 - **Degraded artifacts.** A correction travels with
   `{ triggerTurn: false, deliverAs: 'steer' }`, so repeated blocked attempts do
   not force an additional model response merely for style.
@@ -111,8 +116,9 @@ select, so the tool has no action parameter.
 - At `BLOCK_DEGRADE_AFTER = 3` fires the prohibition degrades to a steer.
 - `CLEAN_RESET_AFTER = 5` clean mutations clear all counters; degraded
   violations do not count as clean.
-- Steers stop after `STEER_LIMIT_PER_RUN = 3` per agent run; the counter resets
-  on `before_agent_start`.
+- Steers stop after `STEER_LIMIT_PER_RUN = 1` per agent run; the counter resets
+  on `before_agent_start`. One correction per run is enough to show the voice;
+  a second one rewrote text the user already read.
 - The footer shows `blocksThisRun` and `steersThisRun`, and both reset on
   `before_agent_start`.
 

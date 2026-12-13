@@ -68,16 +68,18 @@ guards without a tool. `persona` persists no profile state, so it ships
 owns the CLI disable check, and `prompt.ts` owns its static prompt note.
 `guidelines` registers `sideroom_guidelines`: `execute.ts` loads complete
 packaged documents selected by `catalog.ts`. `guard.ts` accepts successful
-complete tool deliveries or full `read` calls, and `review.ts` owns the one-shot
-review steer. Pending tool receipts and loaded-document state stay in memory
-and reset on session start, a new run, or compaction. `jev` has no tool and no persisted state: `client.ts` owns the
-single HTTP call, `workflow.ts` bounded questionnaire/completion requests and
+complete tool deliveries or full `read` calls, gates only targets that have a
+language guide, and `review.ts` owns the signal-driven
+review steer. Pending tool receipts stay in memory; loaded documents survive a
+new run and reset on session start, branch navigation, or compaction. `jev` has no tool and no persisted state: `client.ts` owns the
+single HTTP call, `context.ts` the direct-import context, `workflow.ts` bounded questionnaire/completion requests and
 observed evidence, `key.ts` the owner-only key file, and `ui.ts` the masked `F10`
 screen.
 
 `research` registers one optional parent tool. `agent.ts` creates an in-memory
-agent with the parent model registry and only bounded project and Git tools.
-`reader.ts` owns Linux path opening, `evidence.ts` file fingerprints,
+agent with the parent model registry and only bounded project and Git tools,
+executed in parallel.
+`reader.ts` owns Linux path opening and the bounded directory search, `evidence.ts` file fingerprints,
 `reconcile.ts` unverified findings, and `workflow.ts` the cooperative deadline
 and partial results. `execute.ts` combines the report, Git revision and usage;
 `output.ts` bounds what the tool returns. Its result details travel with the
@@ -99,7 +101,7 @@ Extensions subscribe through `pi.on(event, handler)`. The events Sideroom uses:
 | `agent_before_settle` | guidelines, persona | Quiet completed boundary after retries and compaction recovery. Priority is review, then final-reply style. One necessary stage requests continuation, preserving earlier entries; pending style and coverage notices can join it through `sideroom:settle-supplement`. Done never requests continuation. Aborts, errors, pending messages and earlier continuations postpone work without consuming it. |
 | `resources_discover` | monorepo-skills | Returns trusted child-folder skill paths before Pi rebuilds the system prompt. |
 | `before_agent_start` | todo, guidelines, monorepo-skills, persona, explain | `todo` returns `{ message }` with the board block; the others return `{ systemPrompt }` with static reminders. |
-| `session_start`, `session_tree`, `session_compact` | todo, modified-files, guidelines, persona, jev | Rebuild and redraw state after load, branch navigation, or compaction; `persona` publishes its footer status; `jev` resets its session call count, drops recorded calls and its dedup set, and republishes its status; `guidelines` clears its read state and its review-steer flags on `session_start`. |
+| `session_start`, `session_tree`, `session_compact` | todo, modified-files, guidelines, persona, jev | Rebuild and redraw state after load, branch navigation, or compaction; `persona` publishes its footer status; `jev` resets its session call count, drops recorded calls and its dedup set, and republishes its status; `guidelines` clears its read state and its review-steer flags on `session_start` and clears its read state on branch navigation and compaction. |
 
 `before_agent_start` appends a reminder to `systemPrompt` for `guidelines`,
 `persona`, and `explain`, plus a location-preference note when `monorepo-skills`
@@ -108,7 +110,8 @@ while the agent works, and a system prompt that changes invalidates the cached
 prefix of the whole request, so `todo` sends the block as a `custom` message
 and only when it differs from the last one it sent. The guidelines guard also
 resets its read state on `session_compact` because a summary can drop the
-loaded guides from context mid-run.
+loaded guides from context mid-run, and on `session_tree` because another branch
+never loaded them.
 
 ## Session persistence
 

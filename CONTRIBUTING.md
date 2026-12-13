@@ -79,6 +79,7 @@ headless runs fail fast by design.
 | `npm run mutation` | Mutation testing with Stryker over `extensions/`. Slow; see [Mutation testing](#mutation-testing). |
 | `npm run preview` | Rebuilds `media/preview.png` and `media/preview.mp4`. Needs ffmpeg; maintainer tool. |
 | `npm run cache:report` | Reads this project's Pi session files and prints prompt-cache totals. Maintainer tool. |
+| `npm run turn:report` | Reads Pi session files and prints model calls per prompt, guide and rule overhead, review continuations, and check-command shapes. Maintainer tool. |
 | `npm run changeset` | Creates a changeset (see [Changesets](#changesets)). |
 | `npm run changeset:status` | Shows which packages and bumps the pending changesets produce. |
 
