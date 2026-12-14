@@ -415,11 +415,6 @@ export const es: typeof en = {
         href: '#ask',
         body: 'Algo que el repositorio ya resuelve, así que al usuario no se le pregunta.',
       },
-      {
-        term: 'Comando de comprobación detectado',
-        href: '#close',
-        body: 'El comando del proyecto observado para compartir resultados válidos con la revisión.',
-      },
     ],
   },
 
@@ -455,10 +450,6 @@ export const es: typeof en = {
       {
         name: 'persona',
         does: 'Las reglas de voz que sigue cada respuesta dirigida al usuario.',
-      },
-      {
-        name: 'done',
-        does: 'Comparte con la revisión los resultados observados sin forzar otra respuesta.',
       },
       {
         name: 'explain',
@@ -516,10 +507,6 @@ export const es: typeof en = {
         name: 'sideroom-guidelines',
         does: 'La lista completa y una guía por lenguaje.',
       },
-      {
-        name: 'sideroom-persona',
-        does: 'Las reglas de voz, completas, para cuando una respuesta las necesita.',
-      },
     ],
     languagesTitle: 'Lenguajes',
     languagesLead:
@@ -528,7 +515,7 @@ export const es: typeof en = {
 
   close: {
     title: 'Revisa los cambios antes de terminar.',
-    note: 'Sideroom pide al agente revisar los cambios y ejecutar las comprobaciones pendientes, fallidas o desactualizadas. Los resultados válidos se reutilizan; observar las comprobaciones nunca fuerza otra respuesta.',
+    note: 'Cuando un turno deja notas abiertas, cambia código relevante sin tocar pruebas o edita varios archivos sin revisión semántica, Sideroom pide revisar los cambios y ejecutar las comprobaciones pendientes, fallidas o desactualizadas.',
     stepTitle: 'Apunta a tus propias reglas.',
     stepBody:
       'El paquete incluye la semilla del archivo de guías. Cópiala y escribe tus propias reglas dentro; las guías se leen antes de la primera edición de un turno, no después.',

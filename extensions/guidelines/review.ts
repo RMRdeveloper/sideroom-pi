@@ -7,11 +7,6 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { addedLinesMissingFrom } from '../shared/added-lines.ts';
 import {
-  CHECK_OUTCOME,
-  type CheckStatus,
-  readCheckStatus,
-} from '../shared/check-status.ts';
-import {
   DEFAULT_SIDEROOM_SETTINGS,
   type ReviewSettings,
   type SideroomSettings,
@@ -19,6 +14,7 @@ import {
 import { resolveFileToolPath } from '../shared/file-path.ts';
 import { isMissingFile } from '../shared/read-file.ts';
 import {
+  hasJevReviewedFiles,
   hasPendingJevNotes,
   isReviewNote,
   pullJevNotes,
@@ -36,6 +32,7 @@ import {
   startsUserTurn,
   withHiddenSteer,
 } from '../shared/settle.ts';
+import { hasTestSetup } from './test-setup.ts';
 
 export const REVIEW_STEER_TYPE = 'sideroom-guidelines-review';
 
@@ -64,7 +61,6 @@ export interface ReviewState {
 }
 
 export interface ReviewSignals {
-  readonly checkNotGreen: boolean;
   readonly hasActionableRuleIssues: boolean;
   readonly hasJevNotes: boolean;
   readonly missingTestsForNonTrivialSource: boolean;
@@ -73,6 +69,7 @@ export interface ReviewSignals {
 
 export interface ReviewGuardOptions {
   readonly loadSettings?: () => SideroomSettings;
+  readonly hasTestSetup?: (cwd: string) => boolean;
 }
 
 export function createReviewState(): ReviewState {
@@ -165,15 +162,17 @@ export function markReviewSteered(
 
 export function collectReviewSignals({
   state,
-  check,
+  hasTests = false,
   rulesStatus,
   hasJevNotes,
+  semanticReviewed = false,
   settings,
 }: {
   readonly state: ReviewState;
-  readonly check: CheckStatus | undefined;
+  readonly hasTests?: boolean;
   readonly rulesStatus: RulesStatus | undefined;
   readonly hasJevNotes: boolean;
+  readonly semanticReviewed?: boolean;
   readonly settings: ReviewSettings;
 }): ReviewSignals {
   const hasActionableRuleIssues =
@@ -184,14 +183,19 @@ export function collectReviewSignals({
     state.sourceFiles.size > 0 &&
     !state.mutatedTest &&
     state.addedSourceLines >= settings.nonTrivialSourceLines &&
-    check?.hasTests === true;
+    hasTests;
+  const exceedsFileLimit =
+    settings.unreviewedDiffFiles > 0 &&
+    state.sourceFiles.size >= settings.unreviewedDiffFiles;
+  const exceedsLineLimit =
+    settings.unreviewedDiffLines > 0 &&
+    state.addedSourceLines >= settings.unreviewedDiffLines;
   const largeDiffWithoutJev =
     !hasJevNotes &&
-    (state.sourceFiles.size >= settings.unreviewedDiffFiles ||
-      state.addedSourceLines >= settings.unreviewedDiffLines);
+    !semanticReviewed &&
+    (exceedsFileLimit || exceedsLineLimit);
 
   return {
-    checkNotGreen: check !== undefined && check.green !== true,
     hasActionableRuleIssues,
     hasJevNotes,
     missingTestsForNonTrivialSource,
@@ -207,7 +211,6 @@ export function shouldFireCodeReview(
     return true;
   }
   return (
-    signals.checkNotGreen ||
     signals.hasActionableRuleIssues ||
     signals.hasJevNotes ||
     signals.missingTestsForNonTrivialSource ||
@@ -228,14 +231,16 @@ function reviewDecision({
   state,
   settings,
   notes,
-  check,
+  hasTests,
   rulesStatus,
+  semanticReviewed,
 }: {
   readonly state: ReviewState;
   readonly settings: SideroomSettings;
   readonly notes: readonly string[];
-  readonly check: CheckStatus | undefined;
+  readonly hasTests: boolean;
   readonly rulesStatus: RulesStatus | undefined;
+  readonly semanticReviewed: boolean;
 }): ReviewDecision | undefined {
   const steer = pendingReviewSteer(state, settings.review.maxPasses, notes);
   if (steer === undefined) {
@@ -249,14 +254,16 @@ function reviewDecision({
   }
   const signals = collectReviewSignals({
     state,
-    check,
+    hasTests,
     rulesStatus,
-    hasJevNotes: notes.length > 0,
+    hasJevNotes: state.notes.length > 0 || notes.length > 0,
+    semanticReviewed,
     settings: settings.review,
   });
-  return shouldFireCodeReview(signals, settings.review)
-    ? { steer, isCodeReview }
-    : undefined;
+  if (!shouldFireCodeReview(signals, settings.review)) {
+    return undefined;
+  }
+  return { steer, isCodeReview };
 }
 
 function recordMutation(
@@ -270,6 +277,8 @@ function recordMutation(
     state.changedFiles.add(path);
   }
   if (isTestPath(path)) {
+    state.mutatedCode = true;
+    state.mutatedCodeSinceReview = true;
     state.mutatedTest = true;
     return;
   }
@@ -332,6 +341,7 @@ export function registerReviewGuard(
 ): void {
   const readSettings =
     options.loadSettings ?? (() => DEFAULT_SIDEROOM_SETTINGS);
+  const detectTestSetup = options.hasTestSetup ?? hasTestSetup;
 
   pi.on('input', (event) => {
     if (!startsUserTurn(event)) {
@@ -404,13 +414,19 @@ export function registerReviewGuard(
     pending: (ctx) => {
       const settings = readSettings();
       const extraNotes = hasPendingJevNotes(pi) ? ['pending'] : [];
+      const semanticReviewed = hasJevReviewedFiles(
+        pi,
+        [...state.sourceFiles],
+        ctx.cwd,
+      );
       return (
         reviewDecision({
           state,
           settings,
           notes: extraNotes,
-          check: readCheckStatus(pi, ctx),
+          hasTests: detectTestSetup(ctx.cwd),
           rulesStatus: readRulesStatus(pi),
+          semanticReviewed,
         }) !== undefined
       );
     },
@@ -421,82 +437,66 @@ export function registerReviewGuard(
         jevBatch?.text !== undefined && jevBatch.text.length > 0
           ? [jevBatch.text]
           : [];
-      const check = readCheckStatus(pi, ctx);
+      const hasTests = detectTestSetup(ctx.cwd);
       const rulesStatus = readRulesStatus(pi);
+      const semanticReviewed = hasJevReviewedFiles(
+        pi,
+        [...state.sourceFiles],
+        ctx.cwd,
+      );
       const signals = collectReviewSignals({
         state,
-        check,
+        hasTests,
         rulesStatus,
-        hasJevNotes: jevNotes.length > 0,
+        hasJevNotes: state.notes.length > 0 || jevNotes.length > 0,
+        semanticReviewed,
         settings: settings.review,
       });
       const decision = reviewDecision({
         state,
         settings,
         notes: jevNotes,
-        check,
+        hasTests,
         rulesStatus,
+        semanticReviewed,
       });
       const details =
         decision?.isCodeReview === true
           ? formatReviewDetails({
             files: [...state.changedFiles],
-            check,
             rulesStatus,
             signals,
           })
           : '';
 
-      markReviewSteered(state, {
-        countPass: decision?.isCodeReview === true,
-      });
       if (decision === undefined) {
         return;
       }
+
+      markReviewSteered(state, {
+        countPass: decision.isCodeReview,
+      });
 
       jevBatch?.confirmDelivered();
       return withHiddenSteer({
         event,
         customType: REVIEW_STEER_TYPE,
-        content: `${decision.steer}${details}${formatCheckNote(check)}`,
+        content: `${decision.steer}${details}`,
       });
     },
   });
 }
 
-export function formatCheckNote(check: CheckStatus | undefined): string {
-  if (check?.green === true && check.command !== undefined) {
-    return `\n\nThe detected project check \`${check.command}\` passed after the latest successful file mutation in this user turn. Reuse that result if this review changes no files; rerun it after any further mutation.`;
-  }
-  if (check?.outcome === CHECK_OUTCOME.failed && check.command !== undefined) {
-    return `\n\nLast check failed: \`${check.command}\`. Fix the failure and rerun it before finishing.`;
-  }
-  if (check?.outcome === CHECK_OUTCOME.unknown) {
-    return '\n\nThe project check could not be detected, so this review has no pass to reuse. Run the project check yourself if you can tell which command it is.';
-  }
-  return '';
-}
-
 function formatReviewDetails({
   files,
-  check,
   rulesStatus,
   signals,
 }: {
   readonly files: readonly string[];
-  readonly check: CheckStatus | undefined;
   readonly rulesStatus: RulesStatus | undefined;
   readonly signals: ReviewSignals;
 }): string {
-  return `${formatFilesBlock(files)}${formatOpenNotesBlock(rulesStatus?.openNotes)}${formatDegradedBlock(rulesStatus?.degradedRules)}${formatCheckGapsBlock(check)}${formatMissingTestsBlock(signals)}${formatLargeDiffBlock(signals)}`;
-}
-
-function formatCheckGapsBlock(check: CheckStatus | undefined): string {
-  const missing = check?.missingCommands ?? [];
-  if (missing.length === 0) {
-    return '';
-  }
-  return `\n\nChecks that did not pass after the latest edit: ${missing.map((entry) => `\`${entry}\``).join(', ')}. Run them before finishing, or explain why they cannot run.`;
+  return `${formatFilesBlock(files)}${formatOpenNotesBlock(rulesStatus?.openNotes)}${formatDegradedBlock(rulesStatus?.degradedRules)}${formatMissingTestsBlock(signals)}${formatLargeDiffBlock(signals)}`;
 }
 
 function formatMissingTestsBlock(signals: ReviewSignals): string {

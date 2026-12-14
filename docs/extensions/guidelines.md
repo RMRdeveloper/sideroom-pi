@@ -32,8 +32,9 @@ truncation. A `tool_result` alone does not authorize. Failed, cancelled, changed
 or partial results do not authorize any document from that call. An in-memory
 receipt is consumed on delivery and discarded on reset; no state is written to
 the target repository. Full packaged `read` calls remain supported and can be
-combined with tool loads. Reuse loaded guides in the same run, loading any
-additional language as needed. Reload after a new run or compaction.
+combined with tool loads. Reuse loaded guides across the session, loading any
+additional language as needed; reload after compaction, a branch change, or a
+new session.
 
 ## Reminder
 
@@ -98,12 +99,9 @@ requested implementation, then review only the changes introduced by this run
 against the loaded language guide. It fixes demonstrated violations caused by
 the change, preserves required behavior, and avoids unrelated refactors. The
 agent reuses successful relevant checks performed after the latest mutation
-and runs only missing, failed or stale checks. The done observer shares its actual
-green status, detected command, and outcome through `sideroom:check-status`.
-Only a green result is a pass to reuse. An unknown detection is not a pass.
-After a corrective edit, earlier checks are stale again. Done never forces a continuation
-to run checks. If the
-guide has left context, the steer asks for a fresh full read.
+and runs only missing, failed or stale checks. After a corrective edit, earlier
+checks are stale again. If the guide has left context, the steer asks for a
+fresh full read.
 
 The steer explicitly includes rule 20, Decomposition by intent (structural):
 extract coherent operations when names and contracts make the caller's flow
@@ -116,28 +114,26 @@ check. This criterion applies only to changes introduced by the run.
 - Bounded passes per turn: after the first review fires, a corrective edit
   re-arms the review up to `review.maxPasses` (default `2`, configurable in
   `getAgentDir()/sideroom.json`). Each code review steer lists the files changed
-  in that pass, surfaces the checks that failed or did not run, lists
-  unresolved mechanical notes and rules degraded by the circuit breaker from
-  `sideroom:rules-status`, and carries Jev notes pulled via `pullJevNotes`.
+  in that pass, lists unresolved mechanical notes and rules degraded by the
+  circuit breaker from `sideroom:rules-status`, and carries Jev notes pulled via
+  `pullJevNotes`.
 - Signal-driven default: with `review.skipWhenVerified` at its default `true`,
   a code review fires only when at least one signal is present.
-  - A detected check is not green, including one that did not run after the
-    last edit, one that failed, and an undetectable project check.
   - An actionable mechanical note or a degraded rule is open.
   - A semantic note is waiting.
   - The run added at least `review.nonTrivialSourceLines` (default `15`) lines
-    of source code, changed no test file, and the project has a test setup.
+    of source code, changed no test file, and `hasTestSetup(ctx.cwd)` finds a
+    project test setup.
   - The run changed at least `review.unreviewedDiffFiles` (default `3`) source
     files or `review.unreviewedDiffLines` (default `80`) source lines with no
     semantic review.
 
-  A verified, clean run therefore ends without another turn. Setting
-  `skipWhenVerified: false` restores one review for every code change.
+  A clean run without any of these signals therefore ends without another turn.
+  Setting `skipWhenVerified: false` restores one review for every code change.
 - Documentation and configuration edits alone never arm a code review. A
   semantic note about the questionnaire or the board still does.
-- Pass 2 needs a new signal. If the corrective edits leave every check green and
-  add no notes or actionable warnings, the run closes instead of reviewing
-  again by inertia.
+- Pass 2 needs a new signal. If the corrective edits clear open warnings and add
+  no new signal, the run closes instead of reviewing again by inertia.
 - Successful mutations or semantic notes arm the review; a failed `write`/`edit`
   alone does not. Notes without code changes use an evidence-based question/task
   review, respect user answers, and require checks only if code changes.
@@ -205,6 +201,7 @@ mechanically blocked.
 | `extensions/guidelines/catalog.ts` | Package-rooted skill and language-guide paths and shared language selection. |
 | `extensions/guidelines/prompt.ts` | Builds and idempotently appends the reminder. |
 | `extensions/guidelines/review.ts` | Arms the review steer on successful mutations, fires it once per turn, and carries Jev's notes. |
+| `extensions/guidelines/test-setup.ts` | Detects whether the working directory defines a project test setup. |
 
 ## Tests
 
@@ -221,6 +218,7 @@ handlers, input typed during a run, interactive vs. extension input resets,
 `session_start` clearing, independence from `before_agent_start`, notes carried
 in the review, the single late-note follow-up, notes kept across a yield,
 malformed notes, and stale notes dropped on a new prompt. It also covers the
-signal decision: a clean verified run, missing and failed checks, a non-trivial
-source change without tests, a wide change without semantic notes, and a second
-pass that needs a new signal to fire.
+signal decision: a clean verified run, a non-trivial source change without
+tests, a wide change without semantic notes, and a second pass that needs a new
+signal to fire. `test-setup.test.ts` covers project test-setup detection across
+ecosystems and malformed manifests.

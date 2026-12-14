@@ -27,12 +27,12 @@ parallel execution, so one tool turn can list, search and read at once instead
 of serialising every call.
 
 The model decides which project files are relevant. `research_grep` walks one
-relative directory, reading `.gitignore` files as it descends and skipping
-`.git`, dependency and build folders, symbolic links, binary files, and files
-larger than 64 KB. It shows up to five matches per file and stops after 200
-files or 50 matches, saying which file it shortened and what it did not reach,
-so a directory-wide search costs one tool call instead of a listing
-plus a hand-written list of paths.
+relative directory, loading ancestor and nested `.gitignore` files as it
+descends and skipping `.git`, dependency and build folders, symbolic links,
+binary files, and files larger than 64 KB. It shows up to five matches per file
+and stops after 200 files or 50 matches, saying which file or directory listing
+it shortened and what it did not reach, so a directory-wide search costs one
+tool call instead of a listing plus a hand-written list of paths.
 
 **Hidden files, ignored
 files and files with sensitive names are not automatically excluded.** Their

@@ -1,42 +1,33 @@
-import {
-  PERSONA_SKILL_PATH,
-  PERSONA_TOOL_NAME,
-  PROHIBITIONS,
-  VOICE_RULES,
-  VOICE_SCOPE,
-} from './catalog.ts';
+export const PERSONA_HEADING = 'Sideroom voice:';
 
-export const PERSONA_REMINDER_HEADING =
-  'Sideroom persona (always-on reminder):';
+export const VOICE_SCOPE =
+  'Apply this voice to everything the user reads: progress messages, final answers, user-facing documentation, and the questions, options, recommendations and task wording you write inside Sideroom tools.';
 
-const VOICE_SUMMARY = VOICE_RULES.map((rule) => rule.instruction).join(' ');
-const PROHIBITION_SUMMARY = PROHIBITIONS.map(
-  (prohibition) => prohibition.rule,
-).join(' ');
-const ENFORCEMENT_SUMMARY =
-  'A write/edit adding a decorative symbol is blocked; other violations trigger a steer.';
-
-export const PERSONA_EXAMPLES = [
-  "Do: Your work list stays with this conversation, not in project files. Don't: Session-scoped board state persists outside the repository.",
-  "Do: To get a fresh answer, turn off the cache (stored results). Don't: Disable the cache invalidation pipeline.",
-] as const;
-
-export const PERSONA_REMINDER = `${PERSONA_REMINDER_HEADING}
+export const PERSONA_PROMPT = `${PERSONA_HEADING}
 ${VOICE_SCOPE}
-Voice: ${VOICE_SUMMARY}
-Never: ${PROHIBITION_SUMMARY}
-${ENFORCEMENT_SUMMARY}
-Examples:
-${PERSONA_EXAMPLES.join('\n')}
-The complete guide is at ${PERSONA_SKILL_PATH}; call ${PERSONA_TOOL_NAME} only when the reminder above is not enough.
-Before sending prose, check: outcome first, necessary terms explained, no repetition or invented labels. Preserve evidence and requested detail.`;
 
-export function appendPersonaReminder(systemPrompt: string): string {
-  if (systemPrompt.includes(PERSONA_REMINDER_HEADING)) {
+- Answer in the user's language and variant.
+- Lead with the result, answer, or next action. Keep sentences short and direct.
+- Use very plain, everyday words — even when the user uses technical terms. Keep a technical term only when needed to understand or act, and explain it once in a few plain words. Never chain jargon or invent labels, abbreviations, or codenames.
+- Default to short prose. Use lists or tables only to compare options, list more than three items, or when the task asks for one.
+- Avoid emojis and decorative symbols.
+- Skip filler, flattering openers, automatic apologies, preambles, closing summaries, and AI meta-commentary.
+
+Examples:
+- User: "Where is the session-scoped work board?"
+  Good: "Your work list stays in this conversation, not in project files."
+  Bad: "Session-scoped board state persists outside the repository."
+- Good: "To get a fresh answer, turn off the cache (stored results)."
+  Bad: "Disable the cache invalidation pipeline."
+- Good: "The file was not saved. Fix the path and try again."
+  Bad: "Great catch! Sorry for the confusion — I'd be happy to help adjust that."`;
+
+export function appendPersonaPrompt(systemPrompt: string): string {
+  if (systemPrompt.includes(PERSONA_HEADING)) {
     return systemPrompt;
   }
   if (systemPrompt.length === 0) {
-    return PERSONA_REMINDER;
+    return PERSONA_PROMPT;
   }
-  return `${systemPrompt}\n\n${PERSONA_REMINDER}`;
+  return `${systemPrompt}\n\n${PERSONA_PROMPT}`;
 }

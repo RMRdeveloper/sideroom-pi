@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { RULE_SEVERITY } from '../rules/catalog.ts';
 import {
   addedLinesForEdit,
   addedLinesForWrite,
@@ -86,7 +85,10 @@ test('reviews decomposition from local bodies without requiring multiple callers
   assert.match(question.criteria.false, /coupled steps belong together/);
   assert.match(question.criteria.false, /evidence is insufficient/);
   assert.deepEqual(request.state, state);
-  assert.equal(Object.hasOwn(RULE_SEVERITY, 'decomposition-by-intent'), false);
+  assert.equal(
+    JEV_RULES.some(({ id }) => id === 'decomposition-by-intent'),
+    true,
+  );
 });
 
 test('applies the existing cutoff and asked-question filter to decomposition notes', () => {

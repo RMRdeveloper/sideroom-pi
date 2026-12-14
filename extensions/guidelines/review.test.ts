@@ -4,8 +4,6 @@ import type {
   AgentBeforeSettleEventResult,
   ExtensionAPI,
 } from '@earendil-works/pi-coding-agent';
-import { registerCheckStatus } from '../shared/check-status.ts';
-import type { CheckStatus } from '../shared/check-status.ts';
 import {
   DEFAULT_SIDEROOM_SETTINGS,
   type SideroomSettings,
@@ -19,7 +17,6 @@ import registerGuidelines from './index.ts';
 import {
   collectReviewSignals,
   createReviewState,
-  formatCheckNote,
   markReviewSteered,
   pendingReviewSteer,
   REVIEW_NOTES_STEER,
@@ -70,6 +67,7 @@ const ALWAYS_REVIEW_SETTINGS: SideroomSettings = {
 
 function register(
   settings: SideroomSettings = ALWAYS_REVIEW_SETTINGS,
+  hasTests = true,
 ): Harness {
   const handlers = new Map<string, EventHandler>();
   const bus = new Map<string, BusHandler[]>();
@@ -99,7 +97,10 @@ function register(
     registerTool() {},
     getActiveTools: () => ['read', 'edit', 'write'],
   } as unknown as ExtensionAPI;
-  registerGuidelines(api, { loadSettings: () => settings });
+  registerGuidelines(api, {
+    loadSettings: () => settings,
+    hasTestSetup: () => hasTests,
+  });
   return { api, handlers, bus, steers: [] };
 }
 
@@ -167,42 +168,6 @@ function input(
 ): void {
   handlerOf(harness, 'input')({ source, streamingBehavior } as never);
 }
-
-test('names passed, failed, and undetectable checks, and stays quiet otherwise', () => {
-  assert.match(
-    formatCheckNote({
-      command: 'npm run check',
-      green: true,
-      outcome: 'passed',
-    }),
-    /npm run check.*passed after the latest successful file mutation/,
-  );
-  assert.match(
-    formatCheckNote({
-      command: 'npm run check',
-      green: false,
-      outcome: 'failed',
-    }),
-    /Last check failed: `npm run check`/,
-  );
-  assert.match(
-    formatCheckNote({
-      command: undefined,
-      green: false,
-      outcome: 'unknown',
-    }),
-    /could not be detected/,
-  );
-  assert.equal(formatCheckNote(undefined), '');
-  assert.equal(
-    formatCheckNote({
-      command: 'npm run check',
-      green: false,
-      outcome: 'not-run',
-    }),
-    '',
-  );
-});
 
 test('appends one hidden review with changed files and continues after a mutation settles', async () => {
   const harness = register();
@@ -433,11 +398,6 @@ test('skips review continuation when skipWhenVerified is enabled and everything 
       ...REVIEW_THRESHOLDS,
     },
   });
-  registerCheckStatus(harness.api, () => ({
-    command: 'npm run check',
-    green: true,
-    outcome: 'passed',
-  }));
   registerRulesStatus(harness.api, () => ({
     degradedRules: [],
     openNotes: [],
@@ -456,11 +416,6 @@ test('still sends review when skipWhenVerified is enabled but open mechanical no
       ...REVIEW_THRESHOLDS,
     },
   });
-  registerCheckStatus(harness.api, () => ({
-    command: 'npm run check',
-    green: true,
-    outcome: 'passed',
-  }));
   registerRulesStatus(harness.api, () => ({
     degradedRules: [],
     openNotes: [{ target: 'src/example.ts', rules: ['Debug artifacts'] }],
@@ -614,7 +569,6 @@ test('a late workflow note preserves the task-review contract without code chang
 });
 
 const SIGNALS_OFF = {
-  checkNotGreen: false,
   hasActionableRuleIssues: false,
   hasJevNotes: false,
   missingTestsForNonTrivialSource: false,
@@ -644,7 +598,7 @@ test('fires a code review as soon as one signal is present', () => {
   );
 });
 
-test('reads the signals from the state, the check and the mechanical notes', () => {
+test('reads the signals from the state, test setup and mechanical notes', () => {
   const state = createReviewState();
   state.mutatedCode = true;
   state.sourceFiles.add('src/a.ts');
@@ -652,18 +606,12 @@ test('reads the signals from the state, the check and the mechanical notes', () 
 
   const signals = collectReviewSignals({
     state,
-    check: {
-      command: 'npm test',
-      green: true,
-      outcome: 'passed',
-      hasTests: true,
-    },
+    hasTests: true,
     rulesStatus: { degradedRules: [], openNotes: [] },
     hasJevNotes: false,
     settings: VERIFIED_SETTINGS,
   });
   assert.deepEqual(signals, {
-    checkNotGreen: false,
     hasActionableRuleIssues: false,
     hasJevNotes: false,
     missingTestsForNonTrivialSource: true,
@@ -675,7 +623,7 @@ test('reads the signals from the state, the check and the mechanical notes', () 
   state.sourceFiles.add('src/c.ts');
   const withTests = collectReviewSignals({
     state,
-    check: undefined,
+    hasTests: false,
     rulesStatus: { degradedRules: ['Clear names'], openNotes: [] },
     hasJevNotes: true,
     settings: VERIFIED_SETTINGS,
@@ -683,20 +631,10 @@ test('reads the signals from the state, the check and the mechanical notes', () 
   assert.equal(withTests.missingTestsForNonTrivialSource, false);
   assert.equal(withTests.largeDiffWithoutJev, false);
   assert.equal(withTests.hasActionableRuleIssues, true);
-  assert.equal(withTests.checkNotGreen, false);
 });
 
 test('closes without a review when everything is verified and clean', async () => {
   const harness = register({ ...VERIFIED_SETTINGS_OWNER });
-  registerCheckStatus(harness.api, () => ({
-    command: 'npm test',
-    green: true,
-    outcome: 'passed',
-    missingCommands: [],
-    failedCommands: [],
-    passedCommands: ['npm test'],
-    hasTests: true,
-  }));
   registerRulesStatus(harness.api, () => ({
     degradedRules: [],
     openNotes: [],
@@ -711,38 +649,8 @@ const VERIFIED_SETTINGS_OWNER: SideroomSettings = {
   review: VERIFIED_SETTINGS,
 };
 
-test('names the checks that did not pass after the latest edit', async () => {
-  const harness = register(VERIFIED_SETTINGS_OWNER);
-  registerCheckStatus(harness.api, () => ({
-    command: 'npm run types',
-    green: false,
-    outcome: 'not-run',
-    missingCommands: ['npm run lint', 'npm run test'],
-    failedCommands: [],
-    passedCommands: ['npm run types'],
-    hasTests: true,
-  }));
-  mutate(harness);
-  await settle(harness);
-
-  assert.equal(harness.steers.length, 1);
-  assert.match(
-    steerText(harness, 0),
-    /Checks that did not pass after the latest edit: `npm run lint`, `npm run test`/,
-  );
-});
-
 test('asks for test coverage when a non-trivial source change added none', async () => {
-  const harness = register(VERIFIED_SETTINGS_OWNER);
-  registerCheckStatus(harness.api, () => ({
-    command: 'npm test',
-    green: true,
-    outcome: 'passed',
-    missingCommands: [],
-    failedCommands: [],
-    passedCommands: ['npm test'],
-    hasTests: true,
-  }));
+  const harness = register(VERIFIED_SETTINGS_OWNER, true);
   const content = Array.from(
     { length: 20 },
     (_, index) => `const value${String(index)} = ${String(index)};`,
@@ -763,16 +671,7 @@ test('asks for test coverage when a non-trivial source change added none', async
 });
 
 test('reviews a wide change with no semantic notes', async () => {
-  const harness = register(VERIFIED_SETTINGS_OWNER);
-  registerCheckStatus(harness.api, () => ({
-    command: 'npm test',
-    green: true,
-    outcome: 'passed',
-    missingCommands: [],
-    failedCommands: [],
-    passedCommands: ['npm test'],
-    hasTests: false,
-  }));
+  const harness = register(VERIFIED_SETTINGS_OWNER, false);
   for (const path of ['src/a.ts', 'src/b.ts', 'src/c.ts']) {
     mutate(harness, false, path);
   }
@@ -783,68 +682,95 @@ test('reviews a wide change with no semantic notes', async () => {
 });
 
 test('a close without a review does not spend a pass', async () => {
-  const harness = register({
-    ...VERIFIED_SETTINGS_OWNER,
-    review: { ...VERIFIED_SETTINGS, maxPasses: 1 },
-  });
-  let status: CheckStatus = {
-    command: 'npm test',
-    green: true,
-    outcome: 'passed',
-    missingCommands: [],
-    failedCommands: [],
-    passedCommands: ['npm test'],
-    hasTests: false,
-  };
-  registerCheckStatus(harness.api, () => status);
+  const harness = register(
+    {
+      ...VERIFIED_SETTINGS_OWNER,
+      review: { ...VERIFIED_SETTINGS, maxPasses: 1 },
+    },
+    false,
+  );
+  let openNotes: { target: string; rules: string[] }[] = [];
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: [],
+    openNotes,
+  }));
 
   mutate(harness);
   await settle(harness);
   assert.equal(harness.steers.length, 0);
 
-  status = {
-    command: 'npm test',
-    green: false,
-    outcome: 'failed',
-    missingCommands: [],
-    failedCommands: ['npm test'],
-    passedCommands: [],
-    hasTests: false,
-  };
+  openNotes = [{ target: 'src/example.ts', rules: ['Debug artifacts'] }];
   mutate(harness);
   await settle(harness);
   assert.equal(harness.steers.length, 1);
 });
 
-test('does not add a second pass when the correction left everything green', async () => {
-  const harness = register({
-    ...VERIFIED_SETTINGS_OWNER,
-    review: { ...VERIFIED_SETTINGS, maxPasses: 2 },
-  });
-  let status: CheckStatus = {
-    command: 'npm run check',
-    green: false,
-    outcome: 'not-run',
-    missingCommands: ['npm run check'],
-    failedCommands: [],
-    passedCommands: [],
-    hasTests: false,
-  };
-  registerCheckStatus(harness.api, () => status);
+test('does not add a second pass when the correction cleared all signals', async () => {
+  const harness = register(
+    {
+      ...VERIFIED_SETTINGS_OWNER,
+      review: { ...VERIFIED_SETTINGS, maxPasses: 2 },
+    },
+    false,
+  );
+  let openNotes: { target: string; rules: string[] }[] = [
+    { target: 'src/example.ts', rules: ['Debug artifacts'] },
+  ];
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: [],
+    openNotes,
+  }));
   mutate(harness);
   await settle(harness);
   assert.equal(harness.steers.length, 1);
 
-  status = {
-    command: 'npm run check',
-    green: true,
-    outcome: 'passed',
-    missingCommands: [],
-    failedCommands: [],
-    passedCommands: ['npm run check'],
-    hasTests: false,
-  };
+  openNotes = [];
   mutate(harness);
   await settle(harness);
   assert.equal(harness.steers.length, 1);
+});
+
+test('arms review on test-only edits when a test rule note is open', async () => {
+  const harness = register(VERIFIED_SETTINGS_OWNER, true);
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: [],
+    openNotes: [{ target: 'src/app.test.ts', rules: ['Focused tests'] }],
+  }));
+  mutate(harness, false, 'src/app.test.ts');
+  await settle(harness);
+
+  assert.equal(harness.steers.length, 1);
+  assert.match(steerText(harness, 0), /Focused tests/);
+});
+
+test('skips the wide-diff signal when thresholds are zero or Jev reviewed the files cleanly', async () => {
+  const state = createReviewState();
+  state.mutatedCode = true;
+  state.sourceFiles.add('src/a.ts');
+  state.addedSourceLines = 200;
+
+  const disabled = collectReviewSignals({
+    state,
+    hasTests: false,
+    rulesStatus: { degradedRules: [], openNotes: [] },
+    hasJevNotes: false,
+    settings: {
+      ...VERIFIED_SETTINGS,
+      unreviewedDiffFiles: 0,
+      unreviewedDiffLines: 0,
+    },
+  });
+  assert.equal(disabled.largeDiffWithoutJev, false);
+
+  const harness = register(VERIFIED_SETTINGS_OWNER, false);
+  registerJevNotesChannel(harness.api, {
+    hasPending: () => false,
+    hasReviewed: (files) => files.length === 3,
+    pull: () => ({ text: undefined, confirmDelivered: () => {} }),
+  });
+  for (const path of ['src/a.ts', 'src/b.ts', 'src/c.ts']) {
+    mutate(harness, false, path);
+  }
+  await settle(harness);
+  assert.deepEqual(harness.steers, []);
 });

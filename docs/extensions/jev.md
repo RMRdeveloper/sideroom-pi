@@ -187,15 +187,11 @@ complete bodies and added lines, without their neighbouring files. The evidence
 is in memory, bounded and reset on an idle user prompt, session start or manual
 rearm. Whole snapshots are omitted when the request budget is exceeded and
 `partial` is set. Deletion-only or oversized edits invalidate an older snapshot.
-There is no request without source evidence or an observed check result.
+There is no request without source evidence.
 
-Only the status of the detected project check travels: `passed`, `failed`,
-`unknown`, or `stale` after a later supported source mutation. Commands, logs,
-configuration and arbitrary shell output are excluded. Jev asks for an explicit
-contradiction between a completion claim and visible evidence; an omitted file,
-unknown checks or stale checks do not establish incomplete work. Arbitrary shell
-mutations are not tracked, so a status is evidence from Pi's observed tools, not
-a guarantee of the current filesystem.
+Commands, logs, configuration and arbitrary shell output are excluded. Jev asks
+for an explicit contradiction between a completion claim and the supplied code
+changes; an omitted file or partial evidence does not establish incomplete work.
 
 All request types share the key, timeout, abort signal, probability cutoff,
 session call counter, rate-limit pause and circuit breaker. Notes alone can arm
@@ -232,6 +228,8 @@ code request add no extra calls; workflow reviews do add calls.
 | `extensions/jev/model.ts` | Wire shapes, the applicable questions, the byte budget, the cutoff, the note text. Pure. |
 | `extensions/jev/workflow.ts` | Validated workflow requests, bounded changed-file evidence, completion transitions and budgets. |
 | `extensions/jev/context.ts` | Bounded ignore-aware source discovery and complete-file selection. |
+| `extensions/jev/imports.ts` | The module paths a file body imports, the match against a candidate file, and the probe paths for a module name. Pure. |
+| `extensions/jev/aliases.ts` | JSONC `tsconfig.json` parsing into `baseUrl`/`paths` alias candidates. Pure. |
 | `extensions/jev/key.ts` | Environment-first key resolution and the owner-only config file. |
 | `extensions/jev/guard.ts` | Events, filters, dedup, the circuit breaker, the rate-limit pause and the fail-open paths. |
 | `extensions/jev/ui.ts` | The masked capture screen and the footer labels. |
@@ -242,7 +240,9 @@ code request add no extra calls; workflow reviews do add calls.
 
 `model.test.ts` covers the request shape, evidence-based questions, the cutoff,
 parsing, the request budget and the language filter. `context.test.ts` checks
-imported files, consumers, language references, exclusions and budget skips.
+imported files, consumers, language references, exclusions and budget skips;
+`aliases.test.ts` covers JSONC comment stripping, trailing commas, and alias
+target resolution.
 `client.test.ts`
 covers the status-to-failure map including `429`, the fail-open paths, a user
 cancel, and the outgoing request following the run's abort signal, with `fetch`

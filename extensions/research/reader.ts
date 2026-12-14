@@ -239,6 +239,11 @@ interface ResearchDirectoryScan {
   readonly truncated: boolean;
 }
 
+interface ResearchIgnoreLayer {
+  readonly base: string;
+  readonly matcher: Ignore;
+}
+
 interface ResearchGrepOutcome {
   readonly matches: readonly string[];
   readonly couldNotRead: string | undefined;
@@ -382,33 +387,80 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
     }
   }
 
-  async function readIgnorePatterns(
+  async function readIgnoreLayer(
     directoryPath: string,
     signal?: AbortSignal,
-  ): Promise<readonly string[]> {
+  ): Promise<ResearchIgnoreLayer | undefined> {
     const ignorePath =
       directoryPath === ''
         ? GREP_IGNORE_FILE
         : `${directoryPath}/${GREP_IGNORE_FILE}`;
     const body = await readTextIfPresent(ignorePath, signal);
     if (body === undefined) {
-      return [];
+      return undefined;
     }
-    const prefix = directoryPath === '' ? '' : `${directoryPath}/`;
     const rules: string[] = [];
     for (const line of body.split(/\r?\n/u)) {
       const trimmed = line.trim();
-      if (trimmed.length === 0 || trimmed.startsWith('#')) {
+      if (trimmed.length === 0 || (trimmed.startsWith('#') && !trimmed.startsWith('\\#'))) {
         continue;
       }
-      const negative = trimmed.startsWith('!');
-      const pattern = (negative ? trimmed.slice(1) : trimmed).replace(
-        /^\//u,
-        '',
-      );
-      rules.push(`${negative ? '!' : ''}${prefix}${pattern}`);
+      rules.push(line);
     }
-    return rules;
+    if (rules.length === 0) {
+      return undefined;
+    }
+    return { base: directoryPath, matcher: ignore().add(rules) };
+  }
+
+  async function ancestorIgnoreLayers(
+    searchRoot: string,
+    signal?: AbortSignal,
+  ): Promise<readonly ResearchIgnoreLayer[]> {
+    if (searchRoot === '') {
+      return [];
+    }
+    const parts = searchRoot.split('/').filter(Boolean);
+    const prefixes = [''];
+    let current = '';
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      const part = parts[index];
+      if (part === undefined) {
+        continue;
+      }
+      current = current === '' ? part : `${current}/${part}`;
+      prefixes.push(current);
+    }
+    const layers: ResearchIgnoreLayer[] = [];
+    for (const prefix of prefixes) {
+      const layer = await readIgnoreLayer(prefix, signal);
+      if (layer !== undefined) {
+        layers.push(layer);
+      }
+    }
+    return layers;
+  }
+
+  function isIgnoredByLayers(
+    layers: readonly ResearchIgnoreLayer[],
+    childPath: string,
+    isDirectory: boolean,
+  ): boolean {
+    for (const layer of layers) {
+      let relativeTarget: string;
+      if (layer.base === '') {
+        relativeTarget = childPath;
+      } else if (childPath.startsWith(`${layer.base}/`)) {
+        relativeTarget = childPath.slice(layer.base.length + 1);
+      } else {
+        continue;
+      }
+      const target = isDirectory ? `${relativeTarget}/` : relativeTarget;
+      if (layer.matcher.ignores(target)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   async function searchFileForText({
@@ -510,9 +562,12 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
     const notes: string[] = [];
     let searched = 0;
     let limited = false;
-    const pending: { directory: string; patterns: readonly string[] }[] = [
-      { directory: normalizeSearchRoot(searchPath), patterns: [] },
-    ];
+    const searchRoot = normalizeSearchRoot(searchPath);
+    const initialLayers = await ancestorIgnoreLayers(searchRoot, signal);
+    const pending: {
+      directory: string;
+      layers: readonly ResearchIgnoreLayer[];
+    }[] = [{ directory: searchRoot, layers: initialLayers }];
 
     while (pending.length > 0 && !limited) {
       signal?.throwIfAborted();
@@ -520,11 +575,11 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
       if (current === undefined) {
         break;
       }
-      const patterns = [
-        ...current.patterns,
-        ...(await readIgnorePatterns(current.directory, signal)),
-      ];
-      const matcher: Ignore = ignore().add([...patterns]);
+      const localLayer = await readIgnoreLayer(current.directory, signal);
+      const layers =
+        localLayer === undefined
+          ? current.layers
+          : [...current.layers, localLayer];
       const directory = await openResearchPath({
         root,
         path: current.directory,
@@ -538,7 +593,10 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
         await directory.close();
       }
       if (scan.truncated) {
-        limited = true;
+        const label = current.directory === '' ? '.' : current.directory;
+        notes.push(
+          `${JSON.stringify(label)}: only the first ${String(MAX_DIRECTORY_ENTRIES)} entries were scanned`,
+        );
       }
 
       for (const entry of scan.entries) {
@@ -550,14 +608,14 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
         if (entry.directory) {
           if (
             GREP_SKIPPED_DIRECTORIES.has(entry.name) ||
-            matcher.ignores(`${childPath}/`)
+            isIgnoredByLayers(layers, childPath, true)
           ) {
             continue;
           }
-          pending.push({ directory: childPath, patterns });
+          pending.push({ directory: childPath, layers });
           continue;
         }
-        if (matcher.ignores(childPath)) {
+        if (isIgnoredByLayers(layers, childPath, false)) {
           continue;
         }
         if (searched >= MAX_GREP_FILES) {
@@ -573,6 +631,12 @@ export async function createResearchReader(cwd: string, options: ResearchReaderO
         if (outcome.couldNotRead !== undefined) {
           notes.push(outcome.couldNotRead);
           continue;
+        }
+        const remaining = MAX_GREP_MATCHES - matches.length;
+        if (outcome.matches.length > remaining) {
+          matches.push(...outcome.matches.slice(0, remaining));
+          limited = true;
+          break;
         }
         matches.push(...outcome.matches);
         if (outcome.truncated !== undefined) {

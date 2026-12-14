@@ -13,6 +13,7 @@ import {
   type SideroomSettings,
 } from '../shared/config.ts';
 import {
+  hasJevReviewedFiles,
   hasPendingJevNotes,
   isReviewNote,
   pullJevNotes,
@@ -34,6 +35,7 @@ import {
 type EventHandler = (event: never, ctx?: never) => unknown;
 
 interface Harness {
+  readonly api: ExtensionAPI;
   readonly handlers: Map<string, EventHandler>;
   readonly statuses: JevStatus[];
   readonly requests: JevHttpRequest[];
@@ -43,6 +45,7 @@ interface Harness {
   readonly guardState: JevGuardState;
   readonly hasPendingCodeNotes: () => boolean;
   readonly pullCodeNotes: () => string | undefined;
+  readonly hasReviewed: (files: readonly string[]) => boolean;
   apiKey: string | undefined;
   signal: AbortSignal | undefined;
   settings: SideroomSettings;
@@ -93,7 +96,10 @@ function createHarness(): Harness {
     cwd,
     ctx: {} as ExtensionContext,
     guardState,
+    api,
     hasPendingCodeNotes: () => hasPendingJevNotes(api),
+    hasReviewed: (files: readonly string[]) =>
+      hasJevReviewedFiles(api, files, cwd),
     pullCodeNotes: () => {
       const batch = pullJevNotes(api);
       if (batch?.text === undefined) {
@@ -680,40 +686,9 @@ test('workflow reviews share the missing-key, cancellation and quota policies', 
   });
 });
 
-test('does not treat another directory or extra arguments as the project check', async () => {
-  await withHarness(async (harness) => {
-    writeFileSync(
-      join(harness.cwd, 'package.json'),
-      '{"scripts":{"check":"true"}}',
-    );
-    await workflowResult(harness, {
-      toolName: 'bash',
-      input: { command: 'cd site && npm run check' },
-      details: {},
-    });
-    await workflowResult(harness, {
-      toolName: 'bash',
-      input: { command: 'npm run check -- --help' },
-      details: {},
-      isError: true,
-    });
-    assert.equal(harness.guardState.evidence.checks, 'unknown');
-  });
-});
-
-test('reviews completed tasks against bounded source and check status, excluding command output', async () => {
+test('reviews completed tasks against bounded source evidence', async () => {
   await withHarness(async (harness) => {
     await writeFile(harness);
-    writeFileSync(
-      join(harness.cwd, 'package.json'),
-      '{"scripts":{"check":"node check.js"}}',
-    );
-    await workflowResult(harness, {
-      toolName: 'bash',
-      input: { command: 'npm run check' },
-      details: { output: 'private logs' },
-      isError: true,
-    });
     harness.transport = async () => ({
       status: 200,
       text: '{"answers":{"would-reject":{"noul":0.9},"board-completion":{"noul":0.95}}}',
@@ -725,12 +700,7 @@ test('reviews completed tasks against bounded source and check status, excluding
     });
     assert.equal(harness.requests.length, 2);
     const request = JSON.parse(harness.requests[1]?.body ?? '{}');
-    assert.equal(request.state.evidence.checks, 'failed');
     assert.equal(request.state.evidence.files.length, 1);
-    assert.doesNotMatch(
-      harness.requests[1]?.body ?? '',
-      /private logs|npm run check/,
-    );
     assert.match(harness.pullCodeNotes() ?? '', /board-completion/);
     await workflowResult(harness, {
       toolName: 'sideroom_todo',
@@ -748,17 +718,15 @@ test('reviews completed tasks against bounded source and check status, excluding
   });
 });
 
-test('deletion-only edits invalidate cached file evidence and passed checks without a request', async () => {
+test('deletion-only edits invalidate cached file evidence without a request', async () => {
   await withHarness(async (harness) => {
     await writeFile(harness);
-    harness.guardState.evidence.checks = 'passed';
     callTool(harness, 'edit', 'remove', {
       path: 'src/example.ts',
       edits: [{ oldText: 'const removed = true;', newText: '' }],
     });
     await finishTool(harness, 'edit', 'remove', 'src/example.ts');
     assert.equal(harness.guardState.evidence.files.size, 0);
-    assert.equal(harness.guardState.evidence.checks, 'stale');
     assert.equal(harness.requests.length, 1);
   });
 });
@@ -962,19 +930,39 @@ test('mutes low-acceptance rules across turns when calibration is enabled', asyn
   });
 });
 
-test('observes PowerShell check runs for workflow evidence', async () => {
+test('reports clean semantic coverage for reviewed files', async () => {
   await withHarness(async (harness) => {
-    writeFileSync(
-      join(harness.cwd, 'package.json'),
-      '{"scripts":{"check":"node check.js"}}',
-    );
-    callTool(harness, 'powershell', 'ps1', { command: 'npm run check' });
-    await workflowResult(harness, {
-      toolName: 'powershell',
-      input: { command: 'npm run check' },
-      details: {},
-      isError: true,
+    harness.transport = answering(0.2);
+
+    await writeFile(harness, { path: 'src/a.ts', toolCallId: 'w1' });
+    assert.equal(harness.hasReviewed(['src/a.ts']), true);
+    assert.equal(harness.hasReviewed(['src/a.ts', 'src/b.ts']), false);
+  });
+});
+
+test('does not count sideroom_todo notes in code-rule calibration metrics', async () => {
+  await withHarness(async (harness) => {
+    harness.settings = {
+      ...DEFAULT_SIDEROOM_SETTINGS,
+      jev: { ...DEFAULT_SIDEROOM_SETTINGS.jev, calibrate: true },
+    };
+    harness.transport = async () => ({
+      status: 200,
+      text: JSON.stringify({
+        answers: {
+          'would-reject': { noul: 0.95 },
+          'board-completion': { noul: 0.95 },
+        },
+      }),
     });
-    assert.equal(harness.guardState.evidence.checks, 'failed');
+    await writeFile(harness, { path: 'src/a.ts', toolCallId: 'w1' });
+    await workflowResult(harness, {
+      toolName: 'sideroom_todo',
+      input: { action: 'update', patches: [{ id: 't1', status: 'completed' }] },
+      details: { items: [{ id: 't1', content: 'Done', status: 'completed' }] },
+      isError: false,
+    });
+    assert.ok(harness.pullCodeNotes());
+    assert.deepEqual(harness.guardState.metrics.snapshot().rules, {});
   });
 });

@@ -1,57 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { languageForPath } from './catalog.ts';
+import { languageForPath } from '../shared/language.ts';
 import { evaluateAddedLines } from './checks.ts';
+import { addedLinesWithPositions } from '../shared/added-lines.ts';
 import {
-  addedLines,
   formatBlockReason,
   formatWarnings,
   type RuleViolation,
 } from './model.ts';
 
 function evaluate(path: string, previous: string | undefined, next: string) {
-  return evaluateAddedLines(languageForPath(path), addedLines(previous, next));
+  return evaluateAddedLines(
+    languageForPath(path),
+    addedLinesWithPositions(previous, next),
+  );
 }
 
 function ruleIds(violations: readonly RuleViolation[]): string[] {
   return violations.map((violation) => violation.ruleId);
 }
 
-test('addedLines treats every non-blank line as new without a previous file', () => {
-  assert.deepEqual(addedLines(undefined, 'a\n\nb\n'), [
-    { line: 1, text: 'a' },
-    { line: 3, text: 'b' },
-  ]);
-});
-
-test('addedLines reports only lines that are new against the previous file', () => {
-  const lines = addedLines('same\nold\n', 'same\nnew\n');
-  assert.deepEqual(lines, [{ line: 2, text: 'new' }]);
-});
-
-test('addedLines consumes duplicate previous lines once', () => {
-  const lines = addedLines('const a = 1;\n', 'const a = 1;\nconst a = 1;\n');
-  assert.deepEqual(lines, [{ line: 2, text: 'const a = 1;' }]);
-});
-
-test('addedLines ignores moved and reindented lines', () => {
-  const lines = addedLines('first();\nsecond();\n', '  second();\nfirst();\n');
-  assert.deepEqual(lines, []);
-});
-
-test('addedLines reports inserted lines at their new positions', () => {
-  const lines = addedLines(
-    'first();\nlast();\n',
-    'first();\ninserted();\nlast();\n',
-  );
-  assert.deepEqual(lines, [{ line: 2, text: 'inserted();' }]);
-});
-
-test('addedLines normalizes CRLF line endings and recognizes mts, cts, and pyi', () => {
-  assert.deepEqual(
-    addedLines('first();\r\n', 'first();\r\nsecond();\r\n'),
-    [{ line: 2, text: 'second();' }],
-  );
+test('recognizes mts, cts, and pyi paths', () => {
   assert.equal(languageForPath('src/config.mts'), 'typescript');
   assert.equal(languageForPath('src/config.cts'), 'typescript');
   assert.equal(languageForPath('src/types.pyi'), 'python');
@@ -196,7 +165,7 @@ test('flags a focused test only inside a test file', () => {
   for (const line of focused) {
     const violations = evaluateAddedLines(
       languageForPath('src/a.test.ts'),
-      addedLines(undefined, line),
+      addedLinesWithPositions(undefined, line),
       { testFile: true },
     );
     assert.deepEqual(ruleIds(violations), ['focused-tests'], line);
@@ -207,7 +176,7 @@ test('flags a focused test only inside a test file', () => {
     ruleIds(
       evaluateAddedLines(
         languageForPath('src/a.ts'),
-        addedLines(undefined, 'it.only("works", fn);\n'),
+        addedLinesWithPositions(undefined, 'it.only("works", fn);\n'),
         { testFile: false },
       ),
     ),
@@ -217,7 +186,7 @@ test('flags a focused test only inside a test file', () => {
     ruleIds(
       evaluateAddedLines(
         languageForPath('src/a.test.ts'),
-        addedLines(undefined, 'element.fit(viewport);\n'),
+        addedLinesWithPositions(undefined, 'element.fit(viewport);\n'),
         { testFile: true },
       ),
     ),

@@ -1,8 +1,13 @@
+import {
+  parseReportArgs,
+  readSessionLines,
+  resolveSessionFiles,
+} from './session-files.mjs';
 import { parseTurnLines } from './turn-report/parse.mjs';
 import { formatTurnReport } from './turn-report/report.mjs';
-import { readSessionLines, resolveSessionFiles } from './session-files.mjs';
 
-const sessions = resolveSessionFiles(process.argv.slice(2)).map((path) => ({
+const { since, inputs } = parseReportArgs(process.argv.slice(2));
+const sessions = resolveSessionFiles(inputs, { since }).map((path) => ({
   path,
   ...parseTurnLines(readSessionLines(path)),
 }));

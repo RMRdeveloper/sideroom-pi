@@ -7,12 +7,12 @@ for the whole session until compaction or a branch change, `sideroom_guidelines`
 runs in parallel with reads, and documentation or configuration files no longer
 need a guide.
 
-The end-of-run review fires only on evidence: a check that did not pass (now
-including a project whose lint or type check never ran, a compound `&&` chain or
-a subpackage), an actionable mechanical note, a semantic note, a non-trivial
-source change without tests, or a wide change with no semantic review. A
-verified clean run closes without another turn, documentation-only changes skip
-the code review, and a second review pass needs a new signal.
+The end-of-run review fires only on evidence: an actionable mechanical note, a
+semantic note, a non-trivial source change without tests, or a wide change with
+no semantic review. Clean runs without those signals close without another turn,
+documentation-only changes skip the code review, and a second review pass needs
+a new signal. The passive `done` check-command observer was removed so piped or
+custom check commands never cause false verification passes.
 
 Rules split actionable `warn` findings from advisory `hint` ones, so a style
 note no longer keeps the review open. `clear-names` leaves `result` and `data`

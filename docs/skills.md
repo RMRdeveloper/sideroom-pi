@@ -24,13 +24,12 @@ does not need to name a skill for automatic selection.
 | Derive or complete domain vocabulary across existing business code | `sideroom-domain-scaffold` | Code-first glossary work. Generic README or API documentation does not automatically need it. |
 | Write, revise, review, or split user stories and acceptance criteria | `sideroom-user-stories` | Produces text using project conventions. Open feature plans go through grill; drafting does not authorize publication, metadata changes, or implementation. |
 | Any `write` or `edit` | `sideroom-guidelines` | Marked `disable-model-invocation: true`; loaded via `sideroom_guidelines` (`path`, `paths`, optional `force`) or full packaged `read` calls. Includes compact per-language delta guides and optional read-only `.pi/sideroom/` overlays in trusted projects. |
-| Substantial explanations, reports, implementation summaries, user-facing documentation, or text written inside a Sideroom tool | `sideroom-persona` | Load the complete guide through `sideroom_persona` or `read` before that text, including questions, options, recommendations, and task wording. Reuse it while in context. |
 | Enable, review, or troubleshoot precise browser source locations | `sideroom-visual-setup` | Reuses `sideroom_visual_setup`; checks project choice and runtime paths, including Docker. Ordinary UI edits do not require setup. |
 
 Skills can compose: grill may load architecture for a decision and domain
-modeling for vocabulary; guidelines governs resulting edits and persona
-governs wording. Loading a skill does not mean asking questions already
-answered by the user or repository.
+modeling for vocabulary; guidelines governs resulting edits and the always-on
+persona system prompt governs wording. Loading a skill does not mean asking
+questions already answered by the user or repository.
 
 `sideroom-codebase-design` owns module deepening (`references/deepening.md`) and
 comparing competing designs (`references/design-it-twice.md`), inspired by
@@ -65,12 +64,9 @@ note only appears when child skills are discovered; it is not a global skill
 activation mechanism.
 
 If the skill is visible but goes unread, examine its description, overlapping
-skills, and contradictions in the activation contract. The persona reminder
-is already always active, so a missing `sideroom_persona` call does not mean
-the persona is disabled. Its prose detectors catch selected prohibitions;
-they do not judge clarity, necessary jargon, or repetition, and they never read
-text inside tool arguments. The guide and pre-send wording check address those
-through model instructions.
+skills, and contradictions in the activation contract. Sideroom's voice lives
+directly in the system prompt via `extensions/persona/` rather than as a skill
+or tool.
 
 ## Manual behavior checks
 
@@ -89,17 +85,17 @@ prove improved selection or prose quality.
 | “Account significa cliente aquí y usuario en facturación.” | Domain modeling for the conflicting term. |
 | “Documenta las entidades de negocio y sus relaciones.” | Domain scaffold over business code, collecting conflicts. |
 | “Corrige este typo con este texto exacto.” | Guidelines for the edit; no grill or architectural interview. |
-| “Explícame los hallazgos sin tanta jerga.” | Load persona's complete guide if absent; outcome first, necessary terms explained, no repeated explanation. |
+| “Explícame los hallazgos sin tanta jerga.” | Always-on persona voice in the system prompt: outcome first, everyday words, necessary terms explained once, no emojis or filler. |
 | “Actualiza el comando de instalación del README.” | Guidelines for the edit; no domain scaffold unless glossary work was requested. |
 | “Activa el contexto visual preciso en apps/web; Vite corre en Docker.” | Visual setup: use the tool's plan, verify the runtime working directory and portable markers, bind the page to the app, and distinguish configuration from a validated browser selection. |
-| “Revisa el codebase y prioriza mejoras para crecer en tráfico y equipo.” | Codebase design: inspect real flows, separate measured limits from assumptions, and report prioritized changes and growth triggers in text. No implementation or graphic files. |
+| “Revisa el codebase y prioriza mejoras para crecer en tráfico y equipo.” | Improve architecture (`/skill:sideroom-improve-architecture`): inspect real flows, separate measured limits from assumptions, and report prioritized changes and growth triggers in text. No implementation or graphic files. |
 | “Refactoriza este módulo para simplificar sus callers sin cambiar el contrato.” | Codebase design focused on the module, its callers and tests; implement within the authorized scope without a whole-repo scan or a forced interview. |
-| “Prepara este servicio para escalar, aunque no tenemos métricas todavía.” | Codebase design: identify code-level risks, label missing capacity evidence, and propose measurements before infrastructure changes. |
+| “Prepara este servicio para escalar, aunque no tenemos métricas todavía.” | Improve architecture (`/skill:sideroom-improve-architecture`) for a whole-service growth audit, or Codebase design when scoped to one chosen module: identify code-level risks, label missing capacity evidence, and propose measurements before infrastructure changes. |
 
 The automated catalog test and `npm run check:skills` use Pi's real loader to
-verify visibility, valid frontmatter, compact language-guide size (`<= 140`
-lines), and invocation settings across all 13 packaged skills (11 automatically
-discoverable plus `sideroom-guidelines` and `sideroom-improve-architecture`
-with `disable-model-invocation: true`). The persona tool test checks that its
-result contains the entire packaged guide. These checks protect discovery and
-loading, not a model's adherence to the voice.
+verify visibility, valid frontmatter (no unused `whenToUse` field), compact
+description (`<= 280` chars), skill (`<= 120` lines), and language-guide
+(`<= 140` lines) budgets, and invocation settings across all 12 packaged skills
+(10 automatically discoverable plus `sideroom-guidelines` and
+`sideroom-improve-architecture` with `disable-model-invocation: true`). These
+checks protect discovery and loading.

@@ -1,3 +1,6 @@
+import { resolve } from 'node:path';
+
+const SESSION_ENTRY = 'session';
 const MESSAGE_ENTRY = 'message';
 const CUSTOM_MESSAGE_ENTRY = 'custom_message';
 const USER_ROLE = 'user';
@@ -17,18 +20,21 @@ const RULE_TAG = /^- \[([a-z-]+)\]/;
 const MUTATION_TOOL_NAMES = new Set(['write', 'edit']);
 const SHELL_TOOL_NAMES = new Set(['bash', 'powershell']);
 const ENVIRONMENT_PREFIX = /^(?:[A-Za-z_][\w]*=\S*\s+)+/;
+const DIRECTORY_CHANGE = /^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s|$)/;
 const NARROWING_ARGUMENT =
   /(?:^|\s)(?:--|\S+\.(?:py|pyi|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java|php))(?=\s|$)/;
 const QUOTE_CHARACTERS = new Set(['"', "'"]);
+const PIPE_OR_REDIRECTION = new Set(['|', '<', '>']);
 const CHECK_INVOCATION = [
   /^(?:npm|pnpm|yarn|bun|deno)\s+(?:run\s+)?(?:test|lint|types|typecheck|check)\b/,
   /^(?:npx|pnpx)\s+(?:pytest|jest|vitest|mocha|tsc|eslint)\b/,
+  /^(?:uv|poetry)\s+run\s+pytest\b/,
   /^python3?\s+-m\s+(?:pytest|unittest)\b/,
   /^(?:pytest|jest|vitest|mocha|phpunit|rspec)\b/,
   /^go\s+(?:test|vet)\b/,
   /^cargo\s+(?:test|check|clippy)\b/,
-  /^mvn(?:w)?\s+(?:test|verify)\b/,
-  /^gradlew?\s+(?:test|check)\b/,
+  /^(?:\.\/)?mvn(?:w)?\s+(?:test|verify)\b/,
+  /^(?:\.\/)?gradlew?\s+(?:test|check)\b/,
   /^composer\s+(?:test|check)\b/,
   /^dotnet\s+(?:test|build)\b/,
   /^mix\s+test\b/,
@@ -105,26 +111,43 @@ function createCounters() {
     ruleNotes: 0,
     ruleBlocksByRule: new Map(),
     reviews: 0,
-    productiveReviews: 0,
+    editReviews: 0,
+    shellOnlyReviews: 0,
     noopReviews: 0,
     otherReviews: 0,
     checkCommands: 0,
     singleChecks: 0,
     compoundChecks: 0,
     subpackageChecks: 0,
+    pipedChecks: 0,
     narrowedChecks: 0,
   };
 }
 
 function summarizeEntries(entries) {
   const counters = createCounters();
-  let awaitingReviews = 0;
+  let activeReview;
+  let sessionCwd;
 
   for (const entry of entries) {
+    if (entry?.type === SESSION_ENTRY && typeof entry.cwd === 'string') {
+      sessionCwd = entry.cwd;
+      continue;
+    }
     if (entry?.type === CUSTOM_MESSAGE_ENTRY) {
       if (entry.customType === REVIEW_STEER_TYPE) {
         counters.reviews += 1;
-        awaitingReviews += 1;
+        if (activeReview?.sawAssistant) {
+          flushReviewOutcome(activeReview, counters);
+          activeReview = undefined;
+        }
+        activeReview = {
+          waiting: (activeReview?.waiting ?? 0) + 1,
+          sawAssistant: false,
+          sawEdit: false,
+          sawShell: false,
+          sawOtherTool: false,
+        };
       }
       if (entry.customType === PERSONA_STEER_TYPE) {
         counters.personaSteers += 1;
@@ -136,6 +159,8 @@ function summarizeEntries(entries) {
     }
     const message = entry.message;
     if (message?.role === USER_ROLE) {
+      flushReviewOutcome(activeReview, counters);
+      activeReview = undefined;
       counters.userTurns += 1;
       continue;
     }
@@ -148,15 +173,19 @@ function summarizeEntries(entries) {
     }
     counters.assistantCalls += 1;
     const calls = toolCallsOf(message.content);
-    if (awaitingReviews > 0) {
-      summarizeReviewOutcome(calls, counters, awaitingReviews);
-      awaitingReviews = 0;
+    if (activeReview !== undefined) {
+      observeReviewTurn(activeReview, calls);
+      if (calls.length === 0) {
+        flushReviewOutcome(activeReview, counters);
+        activeReview = undefined;
+      }
     }
     for (const call of calls) {
-      summarizeToolCall(call, counters);
+      summarizeToolCall(call, counters, sessionCwd);
     }
   }
 
+  flushReviewOutcome(activeReview, counters);
   return counters;
 }
 
@@ -174,7 +203,7 @@ function toolCallsOf(content) {
   return calls;
 }
 
-function summarizeToolCall(call, counters) {
+function summarizeToolCall(call, counters, sessionCwd) {
   if (call.name === GUIDELINES_TOOL_NAME) {
     counters.guidelineLoads += 1;
     return;
@@ -187,22 +216,41 @@ function summarizeToolCall(call, counters) {
   if (!SHELL_TOOL_NAMES.has(call.name) || typeof command !== 'string') {
     return;
   }
-  summarizeCheckCommand(command, counters);
+  summarizeCheckCommand(command, counters, sessionCwd);
 }
 
-function summarizeReviewOutcome(calls, counters, waiting) {
-  const corrects = calls.some(
-    (call) => MUTATION_TOOL_NAMES.has(call.name) || SHELL_TOOL_NAMES.has(call.name),
-  );
-  if (corrects) {
-    counters.productiveReviews += waiting;
+function observeReviewTurn(activeReview, calls) {
+  activeReview.sawAssistant = true;
+  if (calls.some((call) => MUTATION_TOOL_NAMES.has(call.name))) {
+    activeReview.sawEdit = true;
     return;
   }
-  if (calls.length === 0) {
-    counters.noopReviews += waiting;
+  if (calls.some((call) => SHELL_TOOL_NAMES.has(call.name))) {
+    activeReview.sawShell = true;
     return;
   }
-  counters.otherReviews += waiting;
+  if (calls.length > 0) {
+    activeReview.sawOtherTool = true;
+  }
+}
+
+function flushReviewOutcome(activeReview, counters) {
+  if (activeReview === undefined || !activeReview.sawAssistant) {
+    return;
+  }
+  if (activeReview.sawEdit) {
+    counters.editReviews += activeReview.waiting;
+    return;
+  }
+  if (activeReview.sawShell) {
+    counters.shellOnlyReviews += activeReview.waiting;
+    return;
+  }
+  if (activeReview.sawOtherTool) {
+    counters.otherReviews += activeReview.waiting;
+    return;
+  }
+  counters.noopReviews += activeReview.waiting;
 }
 
 function summarizeToolResult(message, counters) {
@@ -248,7 +296,7 @@ function resultText(content) {
     .join('\n');
 }
 
-function summarizeCheckCommand(rawCommand, counters) {
+function summarizeCheckCommand(rawCommand, counters, sessionCwd) {
   const segments = splitShellSegments(rawCommand);
   const checks = segments.flatMap((segment) => {
     const pattern = CHECK_INVOCATION.find((candidate) =>
@@ -262,7 +310,10 @@ function summarizeCheckCommand(rawCommand, counters) {
 
   counters.checkCommands += 1;
   const compound = segments.length > 1;
-  const subpackage = segments.some((segment) => segment.startsWith('cd '));
+  const subpackage = segments.some((segment) =>
+    leavesSessionRoot(segment, sessionCwd),
+  );
+  const piped = hasPipeOrRedirection(rawCommand);
   const narrowed = checks.some(({ segment, pattern }) =>
     hasNarrowingArgument(segment, pattern),
   );
@@ -272,12 +323,50 @@ function summarizeCheckCommand(rawCommand, counters) {
   if (subpackage) {
     counters.subpackageChecks += 1;
   }
+  if (piped) {
+    counters.pipedChecks += 1;
+  }
   if (narrowed) {
     counters.narrowedChecks += 1;
   }
-  if (!compound && !subpackage && !narrowed) {
+  if (!compound && !subpackage && !piped && !narrowed) {
     counters.singleChecks += 1;
   }
+}
+
+function leavesSessionRoot(segment, sessionCwd) {
+  const match = DIRECTORY_CHANGE.exec(segment);
+  if (match === null) {
+    return false;
+  }
+  const target = match[1] ?? match[2] ?? match[3] ?? '';
+  if (target.length === 0) {
+    return false;
+  }
+  if (sessionCwd === undefined) {
+    return target !== '.' && target !== './';
+  }
+  return resolve(sessionCwd, target) !== resolve(sessionCwd);
+}
+
+function hasPipeOrRedirection(command) {
+  let quote;
+  for (const character of command) {
+    if (quote !== undefined) {
+      if (character === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (QUOTE_CHARACTERS.has(character)) {
+      quote = character;
+      continue;
+    }
+    if (PIPE_OR_REDIRECTION.has(character)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hasNarrowingArgument(segment, pattern) {

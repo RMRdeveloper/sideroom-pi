@@ -41,13 +41,15 @@ test('counts guide loads, gate blocks, persona calls and persona steers', () => 
   assert.equal(facts.personaSteers, 1);
 });
 
-test('separates reviews that corrected something from reviews that only produced prose', () => {
+test('splits review outcomes into edits, shell only, no-op, and other tools', () => {
   const facts = parseTurnLines([
     userMessage(),
     assistantCall([readCall('edit')]),
     steer('sideroom-guidelines-review'),
     assistantCall([readCall('edit')]),
-    assistantCall([readCall('edit')]),
+    assistantCall([readCall('bash')]),
+    steer('sideroom-guidelines-review'),
+    assistantCall([readCall('bash')]),
     steer('sideroom-guidelines-review'),
     assistantCall([{ type: 'text', text: 'Done.' }]),
     assistantCall([readCall('edit')]),
@@ -55,10 +57,43 @@ test('separates reviews that corrected something from reviews that only produced
     assistantCall([readCall('read'), readCall('grep')]),
   ]);
 
-  assert.equal(facts.reviews, 3);
-  assert.equal(facts.productiveReviews, 1);
+  assert.equal(facts.reviews, 4);
+  assert.equal(facts.editReviews, 1);
+  assert.equal(facts.shellOnlyReviews, 1);
   assert.equal(facts.noopReviews, 1);
   assert.equal(facts.otherReviews, 1);
+});
+
+test('counts a multi-step review that reads before editing as an edit review', () => {
+  const facts = parseTurnLines([
+    userMessage(),
+    steer('sideroom-guidelines-review'),
+    assistantCall([readCall('read')]),
+    assistantCall([readCall('edit')]),
+    assistantCall([{ type: 'text', text: 'Fixed.' }]),
+    userMessage(),
+    steer('sideroom-guidelines-review'),
+    assistantCall([readCall('read')]),
+    assistantCall([{ type: 'text', text: 'Looks fine.' }]),
+  ]);
+
+  assert.equal(facts.reviews, 2);
+  assert.equal(facts.editReviews, 1);
+  assert.equal(facts.shellOnlyReviews, 0);
+  assert.equal(facts.otherReviews, 1);
+  assert.equal(facts.noopReviews, 0);
+});
+
+test('recognizes wrapper check commands such as gradlew, uv and poetry pytest', () => {
+  const facts = parseTurnLines([
+    userMessage(),
+    shellCall('bash', './gradlew test'),
+    shellCall('bash', 'uv run pytest -q'),
+    shellCall('bash', 'poetry run pytest'),
+  ]);
+
+  assert.equal(facts.checkCommands, 3);
+  assert.equal(facts.singleChecks, 3);
 });
 
 test('files rule blocks under their rule and counts the softer notes', () => {
@@ -96,23 +131,27 @@ test('files rule blocks under their rule and counts the softer notes', () => {
   );
 });
 
-test('classifies check commands by the shape that decides detection', () => {
+test('classifies check commands, distinguishes root cd from subpackages, and flags pipes', () => {
   const facts = parseTurnLines([
+    sessionHeader('/work/repo'),
     userMessage(),
     shellCall('bash', 'npm run types'),
     shellCall('bash', 'npm run types && npm run lint && npm test'),
+    shellCall('bash', 'cd /work/repo && npm run check'),
     shellCall('bash', 'cd site && npm run check'),
+    shellCall('bash', 'npm run check 2>&1 | tail -20'),
     shellCall('bash', 'npm test -- src/a.test.ts'),
     shellCall('bash', 'NODE_ENV=test pnpm test'),
     shellCall('bash', 'go test ./...'),
     shellCall('bash', 'ls -la'),
-    shellCall('bash', 'echo "npm test && npm run lint" && npm run check'),
+    shellCall('bash', 'echo "npm test | cat" && npm run check'),
   ]);
 
-  assert.equal(facts.checkCommands, 7);
+  assert.equal(facts.checkCommands, 9);
   assert.equal(facts.singleChecks, 3);
-  assert.equal(facts.compoundChecks, 3);
+  assert.equal(facts.compoundChecks, 4);
   assert.equal(facts.subpackageChecks, 1);
+  assert.equal(facts.pipedChecks, 1);
   assert.equal(facts.narrowedChecks, 1);
 });
 
@@ -138,6 +177,10 @@ test('splits shell segments outside quotes and drops environment prefixes', () =
   );
   assert.deepEqual(splitShellSegments('   '), []);
 });
+
+function sessionHeader(cwd) {
+  return JSON.stringify({ type: 'session', cwd });
+}
 
 function userMessage() {
   return line({ message: { role: 'user', content: [] } });

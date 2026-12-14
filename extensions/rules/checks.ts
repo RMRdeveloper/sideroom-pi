@@ -1,13 +1,24 @@
 import {
   LANGUAGE,
   type LanguageId,
+} from '../shared/language.ts';
+import {
   RULE_SEVERITY,
   type RuleId,
   supportsBracedConditionals,
   supportsExplicitAny,
 } from './catalog.ts';
 import { maskNonCode } from './lexer.ts';
-import type { AddedLine, RuleViolation } from './model.ts';
+import {
+  addedLineInSpan,
+  closingParenthesisOffset,
+  indentationWidth,
+  lineForOffset,
+  nextCodeOffset,
+  startsWithWord,
+} from './offsets.ts';
+import type { AddedLine } from '../shared/added-lines.ts';
+import type { RuleViolation } from './model.ts';
 
 const BANNED_ALTERNATION = 'arr|info|obj|temp|tmp|val|x';
 const CONTROL_HEADER = /\b(?:if|else\s+if|for|while)\s*\(/g;
@@ -387,47 +398,6 @@ function pythonIndentedBlock(
   return { statements, endLine };
 }
 
-function indentationWidth(line: string): number {
-  let width = 0;
-  for (const character of line) {
-    if (character === ' ') {
-      width += 1;
-    } else if (character === '\t') {
-      width += 4;
-    } else {
-      break;
-    }
-  }
-  return width;
-}
-
-function addedLineInSpan(
-  code: string,
-  addedLineNumbers: ReadonlySet<number>,
-  start: number,
-  end: number,
-): number | undefined {
-  const startLine = lineNumberAt(code, start);
-  const endLine = lineNumberAt(code, Math.max(start, end - 1));
-  for (let line = startLine; line <= endLine; line += 1) {
-    if (addedLineNumbers.has(line)) {
-      return line;
-    }
-  }
-  return undefined;
-}
-
-function lineNumberAt(code: string, offset: number): number {
-  let line = 1;
-  const limit = Math.min(offset, code.length);
-  for (let index = 0; index < limit; index += 1) {
-    if (code.charCodeAt(index) === 10) {
-      line += 1;
-    }
-  }
-  return line;
-}
-
 function violation(
   ruleId: RuleId,
   message: string,
@@ -769,63 +739,6 @@ function collectSuppressedTypeErrors(
       commentLine.line,
     ),
   );
-}
-
-function closingParenthesisOffset(
-  code: string,
-  openingOffset: number,
-): number | undefined {
-  let depth = 0;
-  for (let index = openingOffset; index < code.length; index += 1) {
-    const character = code[index];
-    if (character === '(') {
-      depth += 1;
-      continue;
-    }
-    if (character !== ')') {
-      continue;
-    }
-    depth -= 1;
-    if (depth === 0) {
-      return index;
-    }
-  }
-  return undefined;
-}
-
-function nextCodeOffset(code: string, offset: number): number | undefined {
-  for (let index = offset; index < code.length; index += 1) {
-    const character = code[index] ?? '';
-    const isWhitespace = /\s/.test(character);
-    if (!isWhitespace) {
-      return index;
-    }
-  }
-  return undefined;
-}
-
-function startsWithWord(code: string, offset: number, word: string): boolean {
-  const startsAtOffset = code.startsWith(word, offset);
-  if (!startsAtOffset) {
-    return false;
-  }
-  const following = code[offset + word.length] ?? '';
-  const isWordCharacter = /[A-Za-z0-9_$]/.test(following);
-  return following.length === 0 || !isWordCharacter;
-}
-
-function lineForOffset(
-  joined: string,
-  lines: readonly AddedLine[],
-  offset: number,
-): number {
-  let lineIndex = 0;
-  for (let index = 0; index < offset; index += 1) {
-    if (joined.charCodeAt(index) === 10) {
-      lineIndex += 1;
-    }
-  }
-  return lines[lineIndex]?.line ?? lines.at(-1)?.line ?? 0;
 }
 
 function dedupe(violations: readonly RuleViolation[]): RuleViolation[] {

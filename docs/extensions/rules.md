@@ -39,7 +39,8 @@ code, and the false positives cost review turns. It is a `hint` for the same
 reason. `focused-tests` runs only for a path that is a test file, so `element.fit(
 viewport)` in a component stays silent.
 
-Language is inferred from the path (`languageForPath`, including `.mts`, `.cts`,
+Language is inferred from the path (`languageForPath` in
+`extensions/shared/language.ts`, including `.mts`, `.cts`,
 and `.pyi`). Python replaces the braces check with an indented-suite rule and
 its own error handling; `generic` skips structural checks. `explicit-any` and
 `suppressed-type-errors` apply to TypeScript only.
@@ -86,8 +87,9 @@ exposed alongside `degradedRules` through `sideroom:rules-status`
 | File | Role |
 | --- | --- |
 | `extensions/rules/index.ts` | Creates state, registers the guard, resets on input/compaction. |
-| `extensions/rules/catalog.ts` | Rule ids, severities, language detection. |
+| `extensions/rules/catalog.ts` | Rule ids, severities, and labels. |
 | `extensions/rules/checks.ts` | Added-line detectors. |
+| `extensions/rules/offsets.ts` | Line and offset arithmetic the detectors share. |
 | `extensions/rules/model.ts` | Added-line diffing and result formatting. |
 | `extensions/rules/guard.ts` | Evaluation, blocking, warnings, and the circuit breaker. |
 

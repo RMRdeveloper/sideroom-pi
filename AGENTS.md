@@ -29,9 +29,14 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
   modes.
 - `extensions/ask/selection.ts` owns the multiple-selection reducer: toggling
   option indexes and building the answer.
-- `extensions/ask/ui.ts` owns the TUI: questionnaire tabs, required
-  recommendation, multiple-selection checkboxes, always-on Out of scope, and a
-  custom answer.
+- `extensions/ask/state.ts` owns the questionnaire state and its pure reducer:
+  tab and focus, answers, the note, and the open editor, plus the intents the
+  view sends and the finish effect it acts on.
+- `extensions/ask/ui.ts` owns the TUI: it maps keys to intents, keeps the
+  editor object in step with the state, and renders the tabs, the recommended
+  option, multiple-selection checkboxes, always-on Out of scope, a custom
+  answer, the submit step with its Send answers and note rows, and the note
+  editor.
 - `extensions/todo/index.ts` registers `sideroom_todo` and composes its
   collaborators.
 - `extensions/todo/execute.ts` prepares propose/update results without
@@ -68,14 +73,14 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
   which paths changed, whether any of them is code, and how many source lines
   were added; arms on a successful code `write`/`edit`; and decides with
   `collectReviewSignals` and `shouldFireCodeReview`. With
-  `review.skipWhenVerified` on (the default) it fires only for a check that did
-  not pass, an actionable mechanical note or degraded rule, a waiting semantic
-  note, a non-trivial source change without tests, or a wide change with no
-  semantic review. It re-arms for bounded follow-up passes up to
-  `review.maxPasses` (default 2) only while a signal remains, never fires a code
-  review for documentation-only changes, and surfaces changed files, checks that
-  did not pass, unresolved mechanical notes, degraded rules, and pulled Jev notes
-  on `agent_before_settle`. It resets on idle interactive `input` and
+  `review.skipWhenVerified` on (the default) it fires only for an actionable
+  mechanical note or degraded rule, a waiting semantic note, a non-trivial
+  source change without tests (detected through `extensions/guidelines/test-setup.ts`),
+  or a wide change with no semantic review. It re-arms for bounded follow-up
+  passes up to `review.maxPasses` (default 2) only while a signal remains, never
+  fires a code review for documentation-only changes, and surfaces changed files,
+  unresolved mechanical notes, degraded rules, and pulled Jev notes on
+  `agent_before_settle`. It resets on idle interactive `input` and
   `session_start`.
 - `extensions/shared/config.ts` owns zero-config defaults and optional validated
   overrides from `getAgentDir()/sideroom.json` (`guidelines`, `review`, `jev`)
@@ -85,10 +90,11 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
   `reviewQuestions: false` and `concurrency: 2` (1–4).
 - `extensions/shared/rules-status.ts` exposes `sideroom:rules-status`
   (`degradedRules` and per-file `openNotes`) through Pi's synchronous event bus.
-- `extensions/shared/settle.ts` owns coordination of end-of-run review and style
-  continuations and their supplements: stage priority through Pi's synchronous event bus, when a settle boundary accepts a steer, how to
-  append a hidden steer without dropping another handler's entries, and which
-  `input` opens a new user turn.
+- `extensions/shared/settle.ts` owns coordination of end-of-run review
+  continuations: stage priority through Pi's synchronous event bus, background
+  settle waits, when a settle boundary accepts a steer, how to append a hidden
+  steer without dropping another handler's entries, and which `input` opens a
+  new user turn.
 - `extensions/monorepo-skills/index.ts` composes trusted child-folder skill
   discovery; `extensions/monorepo-skills/scan.ts` owns the bounded,
   ignore-aware walk and Pi-compatible location rules;
@@ -106,11 +112,17 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
   `would-reject` review gate, evidence-based questions, probability sorting,
   sensitive-path filtering, byte budget, cutoff, and note text;
   `extensions/jev/workflow.ts` owns validated questionnaire and completion
-  requests (with gate questions) and bounded per-turn evidence;
+  requests (with gate questions) and bounded per-turn evidence; it validates
+  wording with the same `parseAskParams` and `parseTodoParams` the tools use, so
+  a reviewed question cannot drift from the contract the tool enforces;
   `extensions/jev/context.ts` owns bounded, ignore-aware related-source
   selection: the direct imports and the nearby test by default, or the full
-  consumer walk with `jev.scanForConsumers`, plus `tsconfig.json` (JSONC) alias
-  resolution;
+  consumer walk with `jev.scanForConsumers`, plus the cached per-project
+  `tsconfig.json` alias lookup it feeds to `extensions/jev/aliases.ts`, which
+  parses JSONC `baseUrl`/`paths` into alias candidates;
+  `extensions/jev/imports.ts` turns a file body into the module paths it
+  imports, matches those against a candidate file, and probes a module name for
+  the files it can name, across every supported language;
   `extensions/jev/key.ts` owns environment-first key resolution, SHA-256
   fingerprinting, and key-preserving updates to `sideroom.json`;
   `extensions/jev/metrics.ts` owns opt-in session calibration tracking;
@@ -121,49 +133,43 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
 - `extensions/jev/queue.ts` owns the HTTP review queue: bounded parallelism from
   `jev.concurrency`, the bounded backlog, replacement/cancellation by subject or
   dependency, and bounded timeout/abort draining before settle.
-- `extensions/shared/check-status.ts` exposes done's observed check
-  result to review through Pi's synchronous event bus, including the
-  `missingCommands`, `failedCommands`, `passedCommands`, and `hasTests` fields
-  the review uses to name what did not pass.
 - `extensions/shared/source-path.ts` owns the shared source, test, and code path
-  predicates that `done`, `rules`, and `guidelines` reuse;
-  `extensions/shared/added-lines.ts` owns the multiset added-line comparison
-  shared by `persona` and `guidelines`.
+  predicates that `rules` and `guidelines` reuse;
+  `extensions/shared/added-lines.ts` owns both added-line comparisons: the
+  positional diff `rules` and `jev` use, with its fallback bound and CRLF
+  support, and the multiset count `guidelines` uses.
+- `extensions/shared/voice-text.ts` owns `TOOL_TEXT_VOICE_NOTE`, the fixed note
+  that `sideroom_ask` and `sideroom_todo` add to their guidelines.
+- `extensions/shared/widget-refresh.ts` owns the
+  `sideroom:todo-widget-refreshed` channel and its emit and subscribe helpers,
+  so a widget can follow the board without importing another extension's
+  session module.
 - `scripts/lint/config.mjs` builds the shared ESLint rules used by root and site
   configs; both install their own lint dependencies.
-- `scripts/check-skills.mjs` validates all packaged skills (frontmatter,
-  language-guide line cap, Pi loader zero-diagnostic discovery) as part of
-  `npm run check`.
+- `scripts/check-skills.mjs` validates all packaged skills (frontmatter with no
+  unused `whenToUse`, description char cap, skill and language-guide line caps,
+  Pi loader zero-diagnostic discovery) as part of `npm run check`.
 - `extensions/shared/review-note.ts` owns both the `sideroom:review-note` event
   and the synchronous pull channel (`registerJevNotesChannel` / `pullJevNotes`)
   connecting Jev and the guidelines review.
+- `extensions/shared/language.ts` owns the language ids and the path-to-language
+  decision that `rules` and `jev` share.
 - `extensions/rules/index.ts` composes the guidelines rule gate and publishes
   `sideroom:rules-status`;
   `extensions/rules/catalog.ts` owns rule severities (`block`, `warn`,
-  `hint`), labels, and language detection;
-  `extensions/rules/model.ts` owns positional LCS added-line diffing (with
-  fallback bound and CRLF support) and result formatting;
+  `hint`) and labels;
+  `extensions/rules/model.ts` owns result formatting;
   `extensions/rules/checks.ts` owns the per-rule detectors, including
   `focused-tests` for test files;
+  `extensions/rules/offsets.ts` owns the line and offset arithmetic those
+  detectors share;
   `extensions/rules/guard.ts` owns blocking, warning notes, per-rule circuit
   breaker state, and per-file open-note tracking, which keeps `hint` findings
   out so they never hold the review open.
-- `extensions/done/index.ts` composes passive check observation;
-  `extensions/done/detect.ts` owns per-ecosystem check-command detection
-  (including monorepo lockfile ascent, equivalent package-manager/pytest forms,
-  Composer, Maven, Gradle, and `pytest.ini`), the `check`-script preference, the
-  type-check/lint/test set a project without `check` must all pass, and the safe
-  `&&`-chain and `cd`-segment matching that refuses `;`, `|`, `&`, subshells,
-  redirection and filters;
-  `extensions/done/guard.ts` observes `bash` and `powershell` results per
-  command and contributes coverage notices only to existing settle continuations.
-- `extensions/persona/index.ts` composes the single built-in voice and the
-  footer's per-run counts; `extensions/persona/catalog.ts` owns the voice rules and hard
-  prohibitions, `extensions/persona/checks.ts` owns the detectors and blanks
-  fenced and inline code before scanning prose,
-  `extensions/persona/guard.ts` owns artifact blocking, the single prose steer,
-  and which prohibitions may open a turn on their own.
-  `catalog.ts` also owns `VOICE_SCOPE` and the shared `TOOL_TEXT_VOICE_NOTE`.
+- `extensions/persona/index.ts` appends the fixed built-in voice block on
+  `before_agent_start`; `extensions/persona/prompt.ts` owns `PERSONA_PROMPT`,
+  `VOICE_SCOPE`, and the idempotent append. It has no tool, skill, guard,
+  footer, or per-turn state.
 - `extensions/explain/index.ts` appends the fixed final-response invitation
   reminder; `extensions/explain/prompt.ts` owns its wording and idempotent
   append. It has no per-turn state or closing hooks.
@@ -214,19 +220,22 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
   `.github/workflows/browser-download.yml` retries assets from an existing tag
   without publishing npm again.
 - `scripts/cache-report.mjs` prints how many prompt tokens each recorded session
-  re-sent and how much of that followed a work-board update. `scripts/cache-report/parse.mjs`
+  re-sent, splitting cold first turns from follow-up openings with and without a
+  work-board update, with both average and pooled median recomputed tokens (and
+  optional `--since YYYY-MM-DD` filtering). `scripts/cache-report/parse.mjs`
   reads Pi's session JSONL, `report.mjs` formats the totals and the per-session
   rows. Pure modules carry `*.test.mjs`. It reads session files and writes
   nothing; it is a maintainer tool.
 - `scripts/turn-report.mjs` prints how many model calls each prompt cost and where
-  the overhead went: guide loads and gate blocks, persona calls and steers,
-  mechanical rule blocks by rule, review continuations split into productive,
-  no-op and other-tool outcomes, and the shape of every check command (single,
-  `&&` chain, `cd` subpackage, narrowed). `scripts/turn-report/parse.mjs` reads
-  Pi's session JSONL and `report.mjs` formats it; both carry `*.test.mjs`.
-  `scripts/session-files.mjs` owns the session-file collection both report
-  entries share. It reads session files and writes nothing; it is a maintainer
-  tool.
+  the overhead went (with optional `--since YYYY-MM-DD` filtering): guide loads
+  and gate blocks, persona calls and steers, mechanical rule blocks by rule,
+  review continuations split into edits, shell-only, no-op and other-tool
+  outcomes, and the shape of every check command (single, `&&` chain, real
+  subpackage `cd`, piped or redirected, narrowed). `scripts/turn-report/parse.mjs`
+  reads Pi's session JSONL and `report.mjs` formats it; both carry `*.test.mjs`.
+  `scripts/session-files.mjs` owns argument parsing (`--since`) and session-file
+  collection both report entries share, tested by `scripts/session-files.test.mjs`.
+  It reads session files and writes nothing; it is a maintainer tool.
 - `stryker.config.json` owns mutation testing over `extensions/**/*.ts`: the
   `tap` runner with `perTest` coverage, four workers, reports under `reports/`,
   and `thresholds.break` at `null` because a 100% gate would fail on equivalent
@@ -236,11 +245,8 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
   map (marked `disable-model-invocation: true`, loaded via `sideroom_guidelines`);
   `skills/sideroom-guidelines/references/languages/` owns compact per-language
   delta guides (`<= 140` lines each).
-- `skills/sideroom-persona/SKILL.md` owns the persona voice rules, plain-language
-  bar, scope covering tool-written text, and enforcement boundaries.
-- `extensions/persona/execute.ts` returns that complete packaged guide;
-  `extensions/shared/skills.test.ts` and `scripts/check-skills.mjs` check
-  packaged discovery with Pi's loader across all 13 skills.
+- `extensions/shared/skills.test.ts` and `scripts/check-skills.mjs` check
+  packaged discovery with Pi's loader across all 12 skills.
 - `docs/skills.md` owns skill selection boundaries and manual behavior checks.
 - `skills/sideroom-user-stories/SKILL.md` owns story drafting, review, and
   splitting; its references own templates and acceptance review. Drafting
@@ -334,6 +340,11 @@ JavaScript and TypeScript; put rationale in documentation rather than code comme
 - Each question requires `recommendationIndex`, or `recommendedIndices` when it
   declares `selectionMode: "multiple"`. The UI always adds Out of scope and a
   custom answer; callers must not send those rows.
+- Every batch ends on a submit step, including one with a single question.
+  Choosing an option never sends it. `Send answers` sends only when every
+  question is answered, and the optional note the user writes there travels with
+  the answers as part of the answer, never as an answer of its own. The tool
+  schema has no field for it, so the caller cannot ask for or suppress it.
 - Write `sideroom_ask` prompts, tab labels, and option labels or descriptions
   in the language the user is speaking, in Sideroom's voice: everyday words,
   enough detail to decide. Keep ids, option values, and source in
@@ -375,6 +386,7 @@ JavaScript and TypeScript; put rationale in documentation rather than code comme
 - `modified-files` tracks only successful Pi `write` and `edit` results in the
   current session. Its compact widget shows at most five paths and must
   reapply after `sideroom:todo-widget-refreshed` so it remains below the board.
+  Both widgets use the channel owned by `extensions/shared/widget-refresh.ts`.
 - `guidelines` injects a short reminder and blocks `write`/`edit` of a target with
   a language guide until
   `sideroom_guidelines` or exact full-file reads load the packaged skill body
@@ -427,23 +439,12 @@ JavaScript and TypeScript; put rationale in documentation rather than code comme
   comes from `TYPESAFE_API_KEY` or from `getAgentDir()/sideroom.json` at mode
   `0600`, captured through `F10` and never written to the session. The call
   count is per session, resets on `session_start`, and is never persisted.
-- `sideroom_persona` is a single built-in voice: no profiles, no switching, no
-  persisted profile state. Its scope covers agent prose, user-facing
-  documentation, the questions, options, recommendations and task wording the
-  agent writes inside Sideroom tools, and the package's fixed messages.
-  `catalog.ts` states that scope once (`VOICE_SCOPE`) and exports the shared
-  `TOOL_TEXT_VOICE_NOTE` that `sideroom_ask` and `sideroom_todo` add to their
-  guidelines. Tool-argument text stays instruction-only: no detector reads it,
-  so the change adds no block, steer, model call or continuation. A `write`/`edit` whose added lines contain a decorative symbol
-  is blocked and degrades after repeated fires; the other prohibitions are
-  steered, once per run. Fenced and inline code is blanked before prose is
-  scanned, so quoting a log or a test summary never triggers a correction, and
-  only `ai-meta-commentary` or `flattery-and-filler` opens a turn by itself. The footer shows the run's block and steer counts and
-  drops back to `persona: direct` on the next `before_agent_start`. Prose
-  corrections retain only the latest successful final response and join a
-  necessary settle continuation when possible; superseded/tool-use/error
-  responses do not cause correction turns. Degraded artifact warnings use
-  explicit `triggerTurn: false`.
+- `persona` is a single built-in voice appended to the system prompt on
+  `before_agent_start`: direct, very plain everyday words in the user's language,
+  avoiding emojis and filler, with no profiles, tool, skill, guard, or extra
+  turns. `extensions/persona/prompt.ts` exports `VOICE_SCOPE`, and
+  `extensions/shared/voice-text.ts` owns the shared `TOOL_TEXT_VOICE_NOTE` that
+  `sideroom_ask` and `sideroom_todo` add to their guidelines.
 - Fixed package messages follow the same voice and are written here, not left
   for the model to correct: each one says what happened and the next step, and
   they stay in English like the rest of the fixed text. Rewording them must
@@ -465,15 +466,3 @@ JavaScript and TypeScript; put rationale in documentation rather than code comme
   entries earlier handlers proposed, and reset turn state only on `input` that
   arrives while the agent is idle. The package requires Pi 1.2.0 or later,
   including `model-only` tool exposure for guidelines.
-- `sideroom_done` observes detected check results and shares them with review;
-  it never registers a settle guard or forces a continuation to run checks.
-  A project with a unified `check` script expects only that command; otherwise
-  every available type-check, lint, and test script is expected. Green means all
-  of them passed in that working directory after the latest observed mutation
-  there, confirmed through safe `&&` segments, so one chain or one `cd` into a
-  subpackage can confirm several. Extra arguments, filters, another directory,
-  `;`/`|`/`&` forms, and a detection error do not count as green and do not block
-  bash. Later successful mutations clear the passes. Coverage notices for code-only changes
-  join an existing necessary settle continuation at most once per user turn;
-  they never request a standalone response. State resets only on idle user input
-  and `session_start`.

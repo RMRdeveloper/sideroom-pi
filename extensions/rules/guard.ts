@@ -9,12 +9,16 @@ import { resolveFileToolPath } from '../shared/file-path.ts';
 import { readFileIfExists } from '../shared/read-file.ts';
 import { isTestPath } from '../shared/source-path.ts';
 import {
+  type AddedLine,
+  addedLinesWithPositions,
+} from '../shared/added-lines.ts';
+import {
   type OpenRuleNotes,
   registerRulesStatus,
   type RulesStatus,
 } from '../shared/rules-status.ts';
+import { languageForPath } from '../shared/language.ts';
 import {
-  languageForPath,
   RULE_LABEL,
   RULE_SEVERITY,
   type RuleId,
@@ -22,8 +26,6 @@ import {
 } from './catalog.ts';
 import { evaluateContextualChange } from './checks.ts';
 import {
-  type AddedLine,
-  addedLines,
   formatBlockReason,
   formatWarnings,
   type RuleViolation,
@@ -268,7 +270,7 @@ function extractWrite(
   return {
     path,
     language: languageForPath(path),
-    lines: addedLines(previous, content),
+    lines: addedLinesWithPositions(previous, content),
     source: content,
     uncertain: false,
   };
@@ -285,7 +287,10 @@ function extractEdit(
   return {
     path,
     language: languageForPath(path),
-    lines: proposed === undefined ? [] : addedLines(previous, proposed),
+    lines:
+      proposed === undefined
+        ? []
+        : addedLinesWithPositions(previous, proposed),
     source: proposed,
     uncertain: proposed === undefined,
   };

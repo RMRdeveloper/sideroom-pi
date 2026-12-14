@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LANGUAGE, type LanguageId, type RuleId } from './catalog.ts';
+import { LANGUAGE, type LanguageId } from '../shared/language.ts';
+import type { RuleId } from './catalog.ts';
 import { evaluateAddedLines } from './checks.ts';
-import type { AddedLine } from './model.ts';
+import type { AddedLine } from '../shared/added-lines.ts';
 
 test('flags any in every type position', () => {
   const positions = [

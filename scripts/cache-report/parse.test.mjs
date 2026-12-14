@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hitRateOf, parseSessionLines } from './parse.mjs';
+import { hitRateOf, medianOf, parseSessionLines } from './parse.mjs';
 
-test('splits turn openings by whether the board moved before them', () => {
+test('separates the cold first turn from board-updated and untouched follow-up openings', () => {
   const facts = parseSessionLines([
     userMessage(),
     assistantCall(1000, 0),
@@ -19,15 +19,26 @@ test('splits turn openings by whether the board moved before them', () => {
   assert.equal(facts.calls, 4);
   assert.equal(facts.input, 6150);
   assert.equal(facts.cacheRead, 8200);
+  assert.deepEqual(facts.openings.coldStart, {
+    count: 1,
+    totalRecomputed: 1000,
+    averageRecomputed: 1000,
+    medianRecomputed: 1000,
+    values: [1000],
+  });
   assert.deepEqual(facts.openings.updatedBoard, {
     count: 1,
     totalRecomputed: 5000,
     averageRecomputed: 5000,
+    medianRecomputed: 5000,
+    values: [5000],
   });
   assert.deepEqual(facts.openings.untouchedBoard, {
-    count: 2,
-    totalRecomputed: 1100,
-    averageRecomputed: 550,
+    count: 1,
+    totalRecomputed: 100,
+    averageRecomputed: 100,
+    medianRecomputed: 100,
+    values: [100],
   });
 });
 
@@ -42,22 +53,27 @@ test('counts torn lines instead of failing the session', () => {
   assert.equal(facts.calls, 1);
 });
 
-test('includes cache writes in recomputed tokens and the hit rate', () => {
+test('includes cache writes in recomputed tokens, hit rate, and median', () => {
   const facts = parseSessionLines([
     userMessage(),
     assistantCall(100, 900, 500),
   ]);
 
   assert.equal(facts.hitRate, 60);
-  assert.deepEqual(facts.openings.untouchedBoard, {
+  assert.deepEqual(facts.openings.coldStart, {
     count: 1,
     totalRecomputed: 600,
     averageRecomputed: 600,
+    medianRecomputed: 600,
+    values: [600],
   });
   assert.equal(hitRateOf(0, 0, 0), 0);
   assert.equal(hitRateOf(1000, 0, 0), 0);
   assert.equal(hitRateOf(1000, 1000, 0), 50);
   assert.equal(hitRateOf(0, 1000, 1000), 50);
+  assert.equal(medianOf([]), 0);
+  assert.equal(medianOf([900, 100, 300]), 300);
+  assert.equal(medianOf([900, 100, 300, 500]), 400);
 });
 
 test('ignores failed and unchanged board tool results', () => {
@@ -76,8 +92,9 @@ test('ignores failed and unchanged board tool results', () => {
     assistantCall(100, 0),
   ]);
 
+  assert.equal(facts.openings.coldStart.count, 1);
   assert.equal(facts.openings.updatedBoard.count, 0);
-  assert.equal(facts.openings.untouchedBoard.count, 4);
+  assert.equal(facts.openings.untouchedBoard.count, 3);
 });
 
 function userMessage() {

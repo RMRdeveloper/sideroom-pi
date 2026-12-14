@@ -1,7 +1,6 @@
 ---
 name: sideroom-domain-scaffold
-description: Build or complete the domain glossary in CONTEXT.md from existing code, without interviewing anyone. Use when asked to document a brownfield domain.
-whenToUse: Use when asked to derive or complete a domain glossary from an existing brownfield codebase without interviewing the user during the scan. Do not use for interactive mid-conversation term clarification (use sideroom-domain-modeling).
+description: "Build or complete the domain glossary in CONTEXT.md from existing brownfield code without interviewing anyone. Use when asked to document a domain from code; not for interactive term clarification (use sideroom-domain-modeling)."
 license: MIT
 metadata:
   author: RMRdeveloper

@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Text } from '@earendil-works/pi-tui';
-import { TOOL_TEXT_VOICE_NOTE } from '../persona/catalog.ts';
+import { TOOL_TEXT_VOICE_NOTE } from '../shared/voice-text.ts';
+import { notifyTodoWidgetRefreshed } from '../shared/widget-refresh.ts';
 import { executeTodo, type TodoToolDetails } from './execute.ts';
 import { registerGuardEvents } from './guards.ts';
 import {
@@ -16,7 +17,6 @@ import {
   registerSessionRefreshEvents,
   restoreAndRefreshBoard,
   restoreBoard,
-  TODO_WIDGET_REFRESH_EVENT,
   type TodoStore,
 } from './session.ts';
 import { createTodoBoardOverlayController } from './ui.ts';
@@ -44,7 +44,7 @@ export default function registerTodo(pi: ExtensionAPI): void {
     restoreBoard(store, ctx);
   };
   const notifyWidgetRefresh: BoardLifecycle = (ctx) => {
-    pi.events.emit(TODO_WIDGET_REFRESH_EVENT, ctx);
+    notifyTodoWidgetRefreshed(pi, ctx);
   };
   const restoreAndRefresh: BoardLifecycle = (ctx) => {
     restoreAndRefreshBoard(store, ctx);

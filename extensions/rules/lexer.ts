@@ -1,4 +1,4 @@
-import { LANGUAGE, type LanguageId } from './catalog.ts';
+import { LANGUAGE, type LanguageId } from '../shared/language.ts';
 
 const LEXICAL_MODE = {
   code: 'code',

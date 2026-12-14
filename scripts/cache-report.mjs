@@ -1,8 +1,13 @@
 import { parseSessionLines } from './cache-report/parse.mjs';
 import { formatReport } from './cache-report/report.mjs';
-import { readSessionLines, resolveSessionFiles } from './session-files.mjs';
+import {
+  parseReportArgs,
+  readSessionLines,
+  resolveSessionFiles,
+} from './session-files.mjs';
 
-const sessions = resolveSessionFiles(process.argv.slice(2)).map((path) => ({
+const { since, inputs } = parseReportArgs(process.argv.slice(2));
+const sessions = resolveSessionFiles(inputs, { since }).map((path) => ({
   path,
   ...parseSessionLines(readSessionLines(path)),
 }));

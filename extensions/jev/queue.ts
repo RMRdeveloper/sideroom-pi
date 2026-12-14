@@ -15,7 +15,7 @@ interface QueuedReview extends ReviewJob {
 export class JevReviewQueue {
   private readonly queued = new Map<string, QueuedReview>();
   private readonly running = new Map<QueuedReview, Promise<void>>();
-  private readonly waiting = new Set<QueuedReview>();
+  private readonly waiting = new Map<QueuedReview, Promise<void>>();
   private readonly limit: () => number;
   private failures: unknown[] = [];
 
@@ -32,8 +32,9 @@ export class JevReviewQueue {
         : AbortSignal.any([controller.signal, job.signal]);
     const review = { ...job, controller, signal };
     if (this.queued.size >= MAX_QUEUED_REVIEWS) {
-      this.waiting.add(review);
-      return this.enqueueWhenReady(review);
+      const wait = this.enqueueWhenReady(review);
+      this.waiting.set(review, wait);
+      return wait;
     }
     this.queued.set(job.key, review);
     this.pump();
@@ -47,7 +48,7 @@ export class JevReviewQueue {
         this.queued.delete(key);
       }
     }
-    for (const job of this.waiting) {
+    for (const job of this.waiting.keys()) {
       if (matches(job, path)) {
         job.controller.abort();
       }
@@ -67,7 +68,7 @@ export class JevReviewQueue {
       job.controller.abort();
     }
     this.queued.clear();
-    for (const job of this.waiting) {
+    for (const job of this.waiting.keys()) {
       job.controller.abort();
     }
     this.waiting.clear();
@@ -125,7 +126,11 @@ export class JevReviewQueue {
 
   private async drainAll(): Promise<void> {
     while (this.running.size > 0 || this.waiting.size > 0) {
-      await Promise.race([...this.running.values()]);
+      const pending = [...this.running.values(), ...this.waiting.values()];
+      if (pending.length === 0) {
+        break;
+      }
+      await Promise.race(pending);
     }
     if (this.failures.length > 0) {
       const failures = this.failures;

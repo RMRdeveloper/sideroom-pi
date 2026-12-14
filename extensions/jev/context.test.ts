@@ -9,7 +9,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { buildContextualState, parseTsconfigAliases } from './context.ts';
+import { buildContextualState } from './context.ts';
 import { buildRequestBody, stateFitsBudget } from './model.ts';
 
 function withProject(run: (root: string) => void): void {
@@ -252,34 +252,6 @@ test('recognizes sibling convention tests without importing unrelated same-name 
   });
 });
 
-test('parses tsconfig.json aliases with JSONC comments and trailing commas', () => {
-  const aliases = parseTsconfigAliases(
-    [
-      '{',
-      '  // line comment',
-      '  "compilerOptions": {',
-      '    "baseUrl": ".",',
-      '    /* block comment */',
-      '    "paths": {',
-      '      "@/*": ["src/*"],',
-      '      "@shared": ["src/shared/index.ts"],',
-      '    },',
-      '  },',
-      '}',
-    ].join('\n'),
-  );
-  assert.deepEqual(aliases, [
-    { prefix: '@/', suffix: '', wildcard: true, targets: ['src/*'] },
-    {
-      prefix: '@shared',
-      suffix: '',
-      wildcard: false,
-      targets: ['src/shared/index.ts'],
-    },
-  ]);
-  assert.throws(() => parseTsconfigAliases('{ broken json'), /invalid tsconfig/);
-});
-
 test('resolves TypeScript aliased imports and consumers from tsconfig.json', () => {
   withProject((root) => {
     add(
@@ -449,5 +421,45 @@ test('finds the source a nearby test covers', () => {
 
     assert.equal(state?.context.files[0]?.path, 'src/main.ts');
     assert.equal(state?.context.files[0]?.relation, 'imported');
+  });
+});
+
+test('direct mode excludes symlinks, gitignored files and skipped directories', () => {
+  withProject((root) => {
+    const outside = mkdtempSync(join(tmpdir(), 'sideroom-jev-outside-'));
+    try {
+      const outsideFile = join(outside, 'leak.ts');
+      writeFileSync(outsideFile, 'export const secret = 1;');
+      add(root, '.gitignore', 'src/ignored.ts\n');
+      add(root, 'src/ignored.ts', 'export const ignored = 1;');
+      add(root, 'node_modules/pkg/index.ts', 'export const dep = 1;');
+      add(root, 'src/ok.ts', 'export const ok = 1;');
+      symlinkSync(outsideFile, join(root, 'src/linked.ts'));
+      symlinkSync(outside, join(root, 'src/__tests__'));
+      const body = [
+        "import './ok';",
+        "import './ignored';",
+        "import './linked';",
+        "import '../node_modules/pkg';",
+        'export const main = true;',
+      ].join('\n');
+      add(root, 'src/main.ts', body);
+
+      const state = buildContextualState(
+        root,
+        'src/main.ts',
+        body,
+        'write',
+        [{ line: 5, text: 'export const main = true;' }],
+        { scanForConsumers: false },
+      );
+
+      assert.deepEqual(
+        state?.context.files.map((file) => file.path),
+        ['src/ok.ts'],
+      );
+    } finally {
+      rmSync(outside, { force: true, recursive: true });
+    }
   });
 });

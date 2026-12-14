@@ -399,3 +399,50 @@ test('records evidence for files the search matched', async () => {
     assert.deepEqual(seen, ['src.ts']);
   });
 });
+
+test('applies ancestor and nested gitignore rules when grepping a subdirectory', async () => {
+  await withProject(async (root) => {
+    await mkdir(join(root, 'src', 'generated'), { recursive: true });
+    await mkdir(join(root, 'src', 'nested', 'deep'), { recursive: true });
+    await writeFile(join(root, '.gitignore'), 'generated/\n');
+    await writeFile(join(root, 'src', '.gitignore'), '*.tmp.ts\n');
+    await writeFile(join(root, 'src', 'keep.ts'), 'const target = 1;');
+    await writeFile(join(root, 'src', 'generated', 'skip.ts'), 'const target = 2;');
+    await writeFile(join(root, 'src', 'nested', 'deep', 'drop.tmp.ts'), 'const target = 3;');
+    const reader = await createResearchReader(root);
+
+    const found = await reader.grep({ path: 'src', text: 'target' });
+
+    assert.match(found, /"src\/keep\.ts"/u);
+    assert.doesNotMatch(found, /generated|drop\.tmp\.ts/u);
+  });
+});
+
+test('still descends into subdirectories when one folder exceeds the listing cap and clamps total matches at 50', async () => {
+  await withProject(async (root) => {
+    await mkdir(join(root, '00-sub'), { recursive: true });
+    await writeFile(join(root, '00-sub', 'hit.ts'), 'const needle = 1;');
+    for (let index = 0; index < 205; index += 1) {
+      await writeFile(join(root, `z${String(index).padStart(3, '0')}.txt`), 'plain');
+    }
+    const reader = await createResearchReader(root);
+
+    const found = await reader.grep({ path: '.', text: 'needle' });
+    assert.match(found, /"00-sub\/hit\.ts": 1: const needle = 1;/u);
+    assert.match(found, /only the first 200 entries were scanned/u);
+
+    await mkdir(join(root, 'cap'), { recursive: true });
+    await writeFile(join(root, 'cap', 'f00.ts'), 'const cap = 1;\n'.repeat(3));
+    for (let index = 1; index <= 11; index += 1) {
+      await writeFile(
+        join(root, 'cap', `f${String(index).padStart(2, '0')}.ts`),
+        'const cap = 1;\n'.repeat(5),
+      );
+    }
+    const capped = await reader.grep({ path: 'cap', text: 'cap' });
+    const matchLines = capped
+      .split('\n')
+      .filter((line) => line.includes(': const cap = 1;'));
+    assert.equal(matchLines.length, 50);
+  });
+});
