@@ -16,9 +16,8 @@ Maintainable documentation for the Sideroom Pi package. Start here.
 | [extensions/monorepo-skills.md](./extensions/monorepo-skills.md) | Trusted discovery of child-folder `.pi/skills` and `.agents/skills`. |
 | [extensions/rules.md](./extensions/rules.md) | Added-line rule checks, blocking, warnings, and the circuit breaker. |
 | [extensions/jev.md](./extensions/jev.md) | The optional Jev review: evidence-based questions, bounded related source, the request budget, fail-open behavior, and the `F10` key screen. |
-| [extensions/persona.md](./extensions/persona.md) | The single built-in voice, its prohibitions, injection, and enforcement. |
+| [extensions/persona.md](./extensions/persona.md) | The single built-in voice, its scope, and the system-prompt injection that keeps provider caching intact. |
 | [extensions/explain.md](./extensions/explain.md) | The optional final-response walkthrough invitation and explicit acceptance. |
-| [extensions/done.md](./extensions/done.md) | Passive check observation and coverage supplements. |
 
 ## Decisions
 

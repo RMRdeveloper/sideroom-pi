@@ -14,9 +14,14 @@ mechanical check can decide.
   result. Code findings are buffered per file, cleared automatically if that
   file is re-edited before delivery, sorted by probability descending, capped to
   `jev.maxNotes` (default `3`), and pulled by the guidelines review at
-  `agent_before_settle` (`registerJevNotesChannel`). Workflow findings
-  (`sideroom_ask`, `sideroom_todo`) travel on `sideroom:review-note`. Nothing
-  blocks, and nothing reaches the system prompt, so the cached prefix survives.
+  `agent_before_settle` (`registerJevNotesChannel`). A buffered note carries the
+  files it was built from (the target plus the related source it sent), and an
+  edit to any of them drops it, so a `test-quality` note about `a.ts` does not
+  survive an edit of `a.test.ts`. Board findings (`sideroom_todo`) are buffered
+  the same way and cleared by a mutation or a passing check. Questionnaire
+  findings (`sideroom_ask`) travel on `sideroom:review-note` and only when
+  `jev.reviewQuestions` is on. Nothing blocks, and nothing reaches the system
+  prompt, so the cached prefix survives.
 - **Global review gate (`would-reject`).** Every code and workflow request
   includes a `would-reject` gate question. Findings are suppressed whenever the
   gate answer is missing or below `jev.gate` (default `0.6`).
@@ -33,12 +38,18 @@ mechanical check can decide.
   when discovery or selection was incomplete. TypeScript and JavaScript imports
   resolve `tsconfig.json` `baseUrl`/`paths` aliases (with JSONC comment and
   trailing-comma stripping, cached per project). Consumer scanning is opt-in
-  via `jev.scanForConsumers` (default `false` in runtime settings). Relevant
+  via `jev.scanForConsumers` (default `false` in runtime settings). Without it,
+  discovery is the direct imports of the changed file plus the test nearby it
+  (same folder, `__tests__`, or `tests`), found by probing known extensions
+  instead of walking the repository, so an `edit` no longer reads up to 1,024
+  files synchronously. Relevant
   tests take priority, then production consumers, then imports. A sibling test
   convention also counts as a direct relation, in either direction. Files
   outside the working directory, ignored files, hidden paths, symlinks,
   dependency/build folders and sensitive-named paths are excluded. These path
   checks do not detect a secret embedded in an otherwise ordinary source file.
+  An import the probe cannot resolve marks `context.partial`, because the cheap
+  path does not walk package directories for Java or Go.
   The conversation, session, documentation, configuration, git history and
   environment never travel. Workflow requests below send only the selected
   question or task wording.
@@ -51,11 +62,14 @@ mechanical check can decide.
   longest question and 64k tokens for the entire request. Without a service
   tokenizer, Sideroom conservatively bounds their JSON UTF-8 size to 32,000
   and 64,000 bytes, respectively. A complete changed file that does not fit
-  skips review; related files that do not fit are omitted whole. The scan stops
-  after 1,024 source files or ten folder levels and never includes more than
+  skips review; related files that do not fit are omitted whole. With consumer
+  scanning on, the walk stops after 1,024 source files or ten folder levels and
+  never includes more than
   four neighbours. Incomplete discovery sets `context.partial` rather than
   pretending the missing evidence is absent.
-- **Background queue.** One request runs while the parent agent continues;
+- **Background queue.** Requests run with bounded parallelism,
+  `jev.concurrency` (`1` to `4`, default `2`), so a multi-file change drains in
+  roughly half the time while the parent agent continues;
   at most sixteen snapshots wait. A new review replaces queued work for the
   same subject and cancels an older active version. At capacity, the producing tool waits for a free slot instead of
   discarding a distinct file review. Source requests track
@@ -157,6 +171,9 @@ matching basenames elsewhere in the project are not enough.
 ## Questionnaire and completion reviews
 
 A successful, non-cancelled `sideroom_ask` result makes one additional request
+only when `jev.reviewQuestions` is `true` (default `false`). It runs after the
+user already read and answered the questions, so it is opt-in rather than a turn
+spent on wording nobody can change any more.
 with the validated question batch: prompts, options and recommendation indexes.
 It asks about overlapping single-choice options, bundled independent decisions,
 and visibly contradictory or unsupported factual recommendations. User answers
@@ -170,15 +187,11 @@ complete bodies and added lines, without their neighbouring files. The evidence
 is in memory, bounded and reset on an idle user prompt, session start or manual
 rearm. Whole snapshots are omitted when the request budget is exceeded and
 `partial` is set. Deletion-only or oversized edits invalidate an older snapshot.
-There is no request without source evidence or an observed check result.
+There is no request without source evidence.
 
-Only the status of the detected project check travels: `passed`, `failed`,
-`unknown`, or `stale` after a later supported source mutation. Commands, logs,
-configuration and arbitrary shell output are excluded. Jev asks for an explicit
-contradiction between a completion claim and visible evidence; an omitted file,
-unknown checks or stale checks do not establish incomplete work. Arbitrary shell
-mutations are not tracked, so a status is evidence from Pi's observed tools, not
-a guarantee of the current filesystem.
+Commands, logs, configuration and arbitrary shell output are excluded. Jev asks
+for an explicit contradiction between a completion claim and the supplied code
+changes; an omitted file or partial evidence does not establish incomplete work.
 
 All request types share the key, timeout, abort signal, probability cutoff,
 session call counter, rate-limit pause and circuit breaker. Notes alone can arm
@@ -215,6 +228,8 @@ code request add no extra calls; workflow reviews do add calls.
 | `extensions/jev/model.ts` | Wire shapes, the applicable questions, the byte budget, the cutoff, the note text. Pure. |
 | `extensions/jev/workflow.ts` | Validated workflow requests, bounded changed-file evidence, completion transitions and budgets. |
 | `extensions/jev/context.ts` | Bounded ignore-aware source discovery and complete-file selection. |
+| `extensions/jev/imports.ts` | The module paths a file body imports, the match against a candidate file, and the probe paths for a module name. Pure. |
+| `extensions/jev/aliases.ts` | JSONC `tsconfig.json` parsing into `baseUrl`/`paths` alias candidates. Pure. |
 | `extensions/jev/key.ts` | Environment-first key resolution and the owner-only config file. |
 | `extensions/jev/guard.ts` | Events, filters, dedup, the circuit breaker, the rate-limit pause and the fail-open paths. |
 | `extensions/jev/ui.ts` | The masked capture screen and the footer labels. |
@@ -225,7 +240,9 @@ code request add no extra calls; workflow reviews do add calls.
 
 `model.test.ts` covers the request shape, evidence-based questions, the cutoff,
 parsing, the request budget and the language filter. `context.test.ts` checks
-imported files, consumers, language references, exclusions and budget skips.
+imported files, consumers, language references, exclusions and budget skips;
+`aliases.test.ts` covers JSONC comment stripping, trailing commas, and alias
+target resolution.
 `client.test.ts`
 covers the status-to-failure map including `429`, the fail-open paths, a user
 cancel, and the outgoing request following the run's abort signal, with `fetch`

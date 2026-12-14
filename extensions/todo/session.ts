@@ -15,7 +15,6 @@ import { renderTodoWidget } from './ui.ts';
 export const SNAPSHOT_TYPE = 'sideroom-todo';
 export const BOARD_MESSAGE_TYPE = 'sideroom-todo-board';
 export const WIDGET_KEY = 'sideroom-todo';
-export const TODO_WIDGET_REFRESH_EVENT = 'sideroom:todo-widget-refreshed';
 
 export interface TodoStore {
   items: readonly TodoItem[];

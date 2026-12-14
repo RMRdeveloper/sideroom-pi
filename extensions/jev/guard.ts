@@ -7,12 +7,6 @@ import {
   type ToolCallEvent,
 } from '@earendil-works/pi-coding-agent';
 import {
-  CHECK_RESOLUTION,
-  commandMatches,
-  resolveCheckCommand,
-} from '../done/detect.ts';
-import { CHECK_OUTCOME, readCheckStatus } from '../shared/check-status.ts';
-import {
   DEFAULT_SIDEROOM_SETTINGS,
   type SideroomSettings,
 } from '../shared/config.ts';
@@ -36,8 +30,8 @@ import {
 import { buildContextualState } from './context.ts';
 import { keyFingerprint } from './key.ts';
 import { createJevMetrics, type JevMetrics } from './metrics.ts';
+import type { AddedLine } from '../shared/added-lines.ts';
 import {
-  type AddedLine,
   addedLinesForEdit,
   addedLinesForWrite,
   buildRequestBody,
@@ -81,22 +75,6 @@ export const JEV_STATUS = {
 
 export type JevStatus = (typeof JEV_STATUS)[keyof typeof JEV_STATUS];
 
-interface StartedCheck {
-  readonly cwd: string;
-  readonly version: number;
-}
-
-interface ObservedCheck {
-  readonly command: string;
-  readonly cwd: string;
-  readonly failed: boolean;
-  readonly toolCallId: string;
-  readonly startedChecks: Map<string, StartedCheck>;
-  readonly coverageVersions: Map<string, number>;
-  readonly evidence: WorkflowEvidence;
-  readonly invalidate: () => void;
-}
-
 interface MutationTarget {
   readonly absolutePath: string;
   readonly relativePath: string;
@@ -119,6 +97,7 @@ export interface JevGuardState {
   readonly evidence: WorkflowEvidence;
   readonly pending: Map<string, PendingMutation>;
   readonly notedThisTurn: Set<string>;
+  readonly reviewedThisTurn: Set<string>;
   bufferedNotes: JevNote[];
   readonly metrics: JevMetrics;
 }
@@ -130,7 +109,9 @@ export interface JevGuardDependencies {
   readonly loadSettings?: () => SideroomSettings;
 }
 
-export function createJevGuardState(): JevGuardState {
+export function createJevGuardState(
+  concurrency: () => number = () => 1,
+): JevGuardState {
   return {
     halted: undefined,
     transientFailures: 0,
@@ -139,10 +120,11 @@ export function createJevGuardState(): JevGuardState {
     lastKeyFingerprint: undefined,
     calls: 0,
     turn: 0,
-    queue: new JevReviewQueue(),
+    queue: new JevReviewQueue(concurrency),
     evidence: createWorkflowEvidence(),
     pending: new Map(),
     notedThisTurn: new Set(),
+    reviewedThisTurn: new Set(),
     bufferedNotes: [],
     metrics: createJevMetrics(),
   };
@@ -154,6 +136,7 @@ export function resetJevGuard(state: JevGuardState): void {
   state.halted = undefined;
   state.transientFailures = 0;
   state.rateLimitedThisTurn = false;
+  state.reviewedThisTurn.clear();
   state.bufferedNotes = [];
 }
 
@@ -165,6 +148,7 @@ export function resetJevSession(state: JevGuardState): void {
   state.rateLimitedThisTurn = false;
   state.pending.clear();
   state.notedThisTurn.clear();
+  state.reviewedThisTurn.clear();
   state.bufferedNotes = [];
   state.metrics.reset();
 }
@@ -223,6 +207,7 @@ export function registerJevGuard(
 
   registerJevNotesChannel(pi, {
     hasPending: () => selectDeliverableNotes(state, readSettings()).length > 0,
+    hasReviewed: (files, cwd) => allReviewableFilesReviewed(state, files, cwd),
     pull: () => {
       const selected = selectDeliverableNotes(state, readSettings());
       state.bufferedNotes = [];
@@ -235,7 +220,12 @@ export function registerJevGuard(
           for (const note of selected) {
             state.notedThisTurn.add(findingKey(note.path, note.ruleId));
           }
-          state.metrics.delivered(selected, state.turn);
+          const codeNotes = selected.filter(
+            (note) => note.path !== 'sideroom_todo',
+          );
+          if (codeNotes.length > 0) {
+            state.metrics.delivered(codeNotes, state.turn);
+          }
         },
       };
     },
@@ -250,6 +240,7 @@ export function registerJevGuard(
     state.queue.cancel();
     resetWorkflowEvidence(state.evidence);
     state.notedThisTurn.clear();
+    state.reviewedThisTurn.clear();
     state.bufferedNotes = [];
     state.rateLimitedThisTurn = false;
     state.turn += 1;
@@ -260,24 +251,7 @@ export function registerJevGuard(
     state.pending.clear();
   });
 
-  const startedChecks = new Map<string, StartedCheck>();
-  const coverageVersions = new Map<string, number>();
-
   pi.on('tool_call', (event, ctx) => {
-    const shellCommand = extractShellCommand(event);
-    if (shellCommand !== undefined) {
-      const resolved = resolveCheckCommand(ctx.cwd);
-      if (
-        resolved.kind === CHECK_RESOLUTION.detected &&
-        commandMatches(shellCommand, resolved.command)
-      ) {
-        startedChecks.set(event.toolCallId, {
-          cwd: ctx.cwd,
-          version: coverageVersions.get(ctx.cwd) ?? 0,
-        });
-      }
-      return undefined;
-    }
     const apiKey = dependencies.apiKey();
     syncKeyFingerprint(state, apiKey);
     if (apiKey === undefined) {
@@ -297,12 +271,10 @@ export function registerJevGuard(
     if (!event.isError && pending !== undefined) {
       state.queue.invalidate(pending.relativePath);
       state.queue.invalidate('sideroom_todo');
+      state.reviewedThisTurn.delete(pending.relativePath);
       clearBufferedNotesForPath(state, pending.relativePath);
+      clearBufferedNotesForPath(state, 'sideroom_todo');
       state.metrics.mutation(pending.relativePath, state.turn);
-      coverageVersions.set(
-        ctx.cwd,
-        (coverageVersions.get(ctx.cwd) ?? 0) + 1,
-      );
     }
     const apiKey = dependencies.apiKey();
     syncKeyFingerprint(state, apiKey);
@@ -323,22 +295,6 @@ export function registerJevGuard(
       }
       return undefined;
     }
-    if (
-      (event.toolName === 'bash' || event.toolName === 'powershell') &&
-      typeof event.input.command === 'string'
-    ) {
-      applyObservedCheck({
-        command: event.input.command,
-        cwd: ctx.cwd,
-        failed: event.isError,
-        toolCallId: event.toolCallId,
-        startedChecks,
-        coverageVersions,
-        evidence: state.evidence,
-        invalidate: () => state.queue.invalidate('sideroom_todo'),
-      });
-      return undefined;
-    }
     if (event.isError) {
       return undefined;
     }
@@ -349,6 +305,7 @@ export function registerJevGuard(
     let sourcePaths: readonly string[] = [];
     if (event.toolName === 'sideroom_ask') {
       if (
+        !settings.jev.reviewQuestions ||
         typeof event.details !== 'object' ||
         event.details === null ||
         !('cancelled' in event.details) ||
@@ -363,11 +320,6 @@ export function registerJevGuard(
       if (items === undefined) {
         return undefined;
       }
-      state.evidence.checks = sharedCheckEvidence(
-        pi,
-        ctx,
-        state.evidence.checks,
-      );
       requestBody = buildBoardReview({
         items,
         evidence: state.evidence,
@@ -385,7 +337,6 @@ export function registerJevGuard(
       }
       isCodeReview = true;
       subject = pending.relativePath;
-      state.evidence.checks = 'stale';
       const previous = state.evidence.files.get(subject);
       state.evidence.files.delete(subject);
       if (!isWorthAsking(pending)) {
@@ -463,6 +414,9 @@ export function registerJevGuard(
         if (attempt.model !== undefined) {
           state.lastModel = attempt.model;
         }
+        if (isCodeReview) {
+          state.reviewedThisTurn.add(subject);
+        }
         dependencies.report(JEV_STATUS.ready, ctx);
 
         const findings = attempt.findings ?? [];
@@ -473,7 +427,11 @@ export function registerJevGuard(
           return undefined;
         }
         if (isCodeReview) {
-          bufferCodeNotes(state, subject, fresh, attempt.model);
+          bufferCodeNotes(state, subject, fresh, attempt.model, sourcePaths);
+          return undefined;
+        }
+        if (subject === 'sideroom_todo') {
+          bufferNotes(state, subject, fresh, attempt.model, sourcePaths);
           return undefined;
         }
         markNoted(state, subject, fresh);
@@ -487,8 +445,49 @@ export function registerJevGuard(
   });
 }
 
+function allReviewableFilesReviewed(
+  state: JevGuardState,
+  files: readonly string[],
+  cwd: string | undefined,
+): boolean {
+  if (files.length === 0 || state.reviewedThisTurn.size === 0) {
+    return false;
+  }
+  const normalized: string[] = [];
+  for (const file of files) {
+    const relative = normalizeReviewedPath(file, cwd);
+    if (relative === undefined || !isReviewablePath(relative)) {
+      continue;
+    }
+    normalized.push(relative);
+  }
+  if (normalized.length === 0) {
+    return false;
+  }
+  return normalized.every((path) => state.reviewedThisTurn.has(path));
+}
+
+function normalizeReviewedPath(
+  path: string,
+  cwd: string | undefined,
+): string | undefined {
+  if (cwd !== undefined) {
+    const absolute = resolveFileToolPath(cwd, path);
+    if (absolute !== undefined) {
+      const rel = projectRelativePath(cwd, absolute);
+      if (rel !== undefined) {
+        return rel;
+      }
+    }
+  }
+  const clean = path.replaceAll('\\', '/').replace(/^\.\//u, '');
+  return clean.length > 0 ? clean : undefined;
+}
+
 function clearBufferedNotesForPath(state: JevGuardState, path: string): void {
-  state.bufferedNotes = state.bufferedNotes.filter((note) => note.path !== path);
+  state.bufferedNotes = state.bufferedNotes.filter(
+    (note) => note.path !== path && !note.dependencies.includes(path),
+  );
 }
 
 function bufferCodeNotes(
@@ -496,6 +495,17 @@ function bufferCodeNotes(
   path: string,
   findings: readonly JevFinding[],
   model: string | undefined,
+  dependencies: readonly string[],
+): void {
+  bufferNotes(state, path, findings, model, dependencies);
+}
+
+function bufferNotes(
+  state: JevGuardState,
+  path: string,
+  findings: readonly JevFinding[],
+  model: string | undefined,
+  dependencies: readonly string[],
 ): void {
   clearBufferedNotesForPath(state, path);
   for (const finding of findings) {
@@ -504,6 +514,7 @@ function bufferCodeNotes(
       ruleId: finding.ruleId,
       probability: finding.probability,
       model,
+      dependencies,
     });
   }
 }
@@ -539,16 +550,6 @@ function compareText(left: string, right: string): number {
     return 1;
   }
   return 0;
-}
-
-function extractShellCommand(event: ToolCallEvent): string | undefined {
-  if (isToolCallEventType('bash', event)) {
-    return event.input.command;
-  }
-  if (isToolCallEventType('powershell', event)) {
-    return event.input.command;
-  }
-  return undefined;
 }
 
 interface ReviewLinesInput {
@@ -609,65 +610,6 @@ function isReviewableToolPath(
   }
   const relative = projectRelativePath(cwd, absolute);
   return relative !== undefined && isReviewablePath(relative);
-}
-
-function applyObservedCheck({
-  command,
-  cwd,
-  failed,
-  toolCallId,
-  startedChecks,
-  coverageVersions,
-  evidence,
-  invalidate,
-}: ObservedCheck): void {
-  const resolved = resolveCheckCommand(cwd);
-  if (
-    resolved.kind !== CHECK_RESOLUTION.detected ||
-    !commandMatches(command, resolved.command)
-  ) {
-    return;
-  }
-  const started = startedChecks.get(toolCallId);
-  startedChecks.delete(toolCallId);
-  if (failed) {
-    evidence.checks = 'failed';
-    invalidate();
-    return;
-  }
-  const version = coverageVersions.get(cwd) ?? 0;
-  if (
-    started !== undefined &&
-    started.cwd === cwd &&
-    started.version === version
-  ) {
-    evidence.checks = 'passed';
-    invalidate();
-  }
-}
-
-function sharedCheckEvidence(
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  local: WorkflowEvidence['checks'],
-): WorkflowEvidence['checks'] {
-  const status = readCheckStatus(pi, ctx);
-  if (status === undefined) {
-    return local;
-  }
-  if (status.outcome === CHECK_OUTCOME.passed && status.green) {
-    return 'passed';
-  }
-  if (status.outcome === CHECK_OUTCOME.failed) {
-    return 'failed';
-  }
-  if (status.outcome === CHECK_OUTCOME.stale) {
-    return 'stale';
-  }
-  if (status.outcome === CHECK_OUTCOME.unknown) {
-    return 'unknown';
-  }
-  return local;
 }
 
 function registerFailure(state: JevGuardState, failure: JevFailure): void {

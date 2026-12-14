@@ -1,13 +1,14 @@
-import { LANGUAGE, languageForPath } from '../rules/catalog.ts';
-import { type AddedLine, addedLines } from '../rules/model.ts';
+import { LANGUAGE, languageForPath } from '../shared/language.ts';
+import {
+  type AddedLine,
+  addedLinesWithPositions,
+} from '../shared/added-lines.ts';
 import {
   DEFAULT_JEV_CUTOFF,
   DEFAULT_JEV_ENDPOINT,
   DEFAULT_JEV_GATE,
   DEFAULT_JEV_MODEL,
 } from '../shared/config.ts';
-
-export type { AddedLine } from '../rules/model.ts';
 
 export const JEV_ENDPOINT = DEFAULT_JEV_ENDPOINT;
 export const JEV_MODEL = DEFAULT_JEV_MODEL;
@@ -322,6 +323,7 @@ export interface JevNote {
   readonly ruleId: string;
   readonly probability: number;
   readonly model: string | undefined;
+  readonly dependencies: readonly string[];
 }
 
 export interface ReadFindingsOptions {
@@ -348,13 +350,15 @@ export function addedLinesForWrite(
   previous: string | undefined,
   next: string,
 ): AddedLine[] {
-  return addedLines(previous, next);
+  return addedLinesWithPositions(previous, next);
 }
 
 export function addedLinesForEdit(
   edits: readonly { readonly oldText: string; readonly newText: string }[],
 ): AddedLine[] {
-  return edits.flatMap((edit) => addedLines(edit.oldText, edit.newText));
+  return edits.flatMap((edit) =>
+    addedLinesWithPositions(edit.oldText, edit.newText),
+  );
 }
 
 export function isReviewablePath(path: string): boolean {

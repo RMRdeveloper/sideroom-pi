@@ -161,7 +161,7 @@ test('failed, shortened, missing or changed output never records even the skill'
       isError: failure === 'error',
     });
     assert.ok(gate.blocked(), failure);
-    assert.ok(gate.blocked('README.md'), failure);
+    assert.ok(gate.blocked('other.py'), failure);
   }
 });
 
@@ -203,7 +203,7 @@ test('validates final delivery after later tool_result handlers run', async () =
       isError: false,
       ...loaded,
     });
-    assert.ok(gate.blocked('README.md'), 'tool_result alone cannot authorize');
+    assert.ok(gate.blocked('other.py'), 'tool_result alone cannot authorize');
     await runner.emit({
       type: 'tool_execution_end',
       toolName: GUIDELINES_TOOL_NAME,
@@ -212,11 +212,6 @@ test('validates final delivery after later tool_result handlers run', async () =
       result: finalResult ?? loaded,
     });
     assert.equal(gate.blocked() === undefined, change === 'none', change);
-    assert.equal(
-      gate.blocked('README.md') === undefined,
-      change === 'none',
-      change,
-    );
   }
 });
 
@@ -231,7 +226,7 @@ test('nested delivery cannot authorize documents discarded by its caller', async
     result: loaded,
   });
   assert.ok(gate.blocked());
-  assert.ok(gate.blocked('README.md'));
+  assert.ok(gate.blocked('other.py'));
 });
 
 test('aborted execution does not create a successful load', async () => {
@@ -248,14 +243,10 @@ test('aborted execution does not create a successful load', async () => {
     isError: true,
     content: [],
   });
-  assert.ok(gate.blocked('README.md'));
+  assert.ok(gate.blocked('new.ts'));
 });
 
-for (const reset of [
-  'session_start',
-  'before_agent_start',
-  'session_compact',
-]) {
+for (const reset of ['session_start', 'session_compact']) {
   test(`${reset} clears loaded documents and pending deliveries`, async () => {
     const gate = harness();
     gate.deliver(await gate.load('new.ts'));
@@ -264,7 +255,7 @@ for (const reset of [
     gate.emit(reset, { systemPrompt: 'base' });
     assert.ok(gate.blocked());
     gate.deliver(pending, { id: 'pending' });
-    assert.ok(gate.blocked('README.md'));
+    assert.ok(gate.blocked('other.py'));
     gate.deliver(await gate.load('new.ts', { id: 'fresh' }), { id: 'fresh' });
     assert.equal(gate.blocked(), undefined);
   });
@@ -274,6 +265,18 @@ test('full reads still load the skill when the new tool is unused', () => {
   const gate = harness();
   gate.finishRead(GUIDELINE_SKILL_PATH);
   assert.equal(gate.blocked('README.md'), undefined);
+});
+
+test('a new prompt keeps loaded guides under the default ttl', async () => {
+  const gate = harness();
+  gate.deliver(await gate.load('new.ts'));
+  assert.equal(gate.blocked(), undefined);
+
+  gate.emit('before_agent_start', { systemPrompt: 'base' });
+
+  assert.equal(gate.blocked(), undefined);
+  assert.equal(gate.blocked('README.md'), undefined);
+  assert.ok(gate.blocked('other.py'));
 });
 
 test('a read result does not authorize until its final delivery matches the file', async () => {
@@ -286,7 +289,7 @@ test('a read result does not authorize until its final delivery matches the file
     isError: false,
     content: [{ type: 'text', text: readFileSync(path, 'utf8') }],
   });
-  assert.ok(gate.blocked('README.md'), 'tool_result alone cannot authorize');
+  assert.ok(gate.blocked('other.py'), 'tool_result alone cannot authorize');
 
   const laterHandler = (): ToolResultEventResult => ({ isError: true });
   gate.handlers.set('tool_result', [
@@ -316,7 +319,7 @@ test('a read result does not authorize until its final delivery matches the file
     isError: finalResult?.isError ?? false,
     result: finalResult,
   });
-  assert.ok(gate.blocked('README.md'), 'a later error cannot authorize');
+  assert.ok(gate.blocked('other.py'), 'a later error cannot authorize');
 
   gate.emit('tool_result', {
     toolName: 'read',
@@ -332,7 +335,7 @@ test('a read result does not authorize until its final delivery matches the file
     isError: false,
     result: { content: [{ type: 'text', text: readFileSync(path, 'utf8') }] },
   });
-  assert.ok(gate.blocked('README.md'), 'a nested read cannot authorize');
+  assert.ok(gate.blocked('other.py'), 'a nested read cannot authorize');
 
   gate.finishRead(path);
   assert.equal(gate.blocked('README.md'), undefined);
@@ -383,7 +386,13 @@ test('respects guidelines.ttlTurns across turns while still resetting on compact
     {
       loadSettings: () => ({
         guidelines: { ttlTurns: 2 },
-        review: { maxPasses: 2, skipWhenVerified: false },
+        review: {
+          maxPasses: 2,
+          skipWhenVerified: false,
+          nonTrivialSourceLines: 15,
+          unreviewedDiffLines: 80,
+          unreviewedDiffFiles: 3,
+        },
         jev: {
           endpoint: 'https://api.typesafe.ai/v1/systemone',
           model: 'jev-latest',
@@ -393,6 +402,8 @@ test('respects guidelines.ttlTurns across turns while still resetting on compact
           timeoutMs: 3000,
           maxRelatedFiles: 4,
           scanForConsumers: false,
+          reviewQuestions: false,
+          concurrency: 2,
           calibrate: false,
         },
       }),

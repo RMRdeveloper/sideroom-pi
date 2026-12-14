@@ -10,6 +10,12 @@ export const DEFAULT_JEV_GATE = 0.6;
 export const DEFAULT_JEV_MAX_NOTES = 3;
 export const DEFAULT_JEV_TIMEOUT_MS = 3_000;
 export const DEFAULT_JEV_MAX_RELATED_FILES = 4;
+const DEFAULT_JEV_CONCURRENCY = 2;
+const MAX_JEV_CONCURRENCY = 4;
+export const GUIDELINES_SESSION_TTL = 0;
+const DEFAULT_NON_TRIVIAL_SOURCE_LINES = 15;
+const DEFAULT_UNREVIEWED_DIFF_LINES = 80;
+const DEFAULT_UNREVIEWED_DIFF_FILES = 3;
 
 const OWNER_ONLY_FILE_MODE = 0o600;
 const OWNER_ONLY_DIRECTORY_MODE = 0o700;
@@ -21,6 +27,9 @@ export interface GuidelinesSettings {
 export interface ReviewSettings {
   readonly maxPasses: number;
   readonly skipWhenVerified: boolean;
+  readonly nonTrivialSourceLines: number;
+  readonly unreviewedDiffLines: number;
+  readonly unreviewedDiffFiles: number;
 }
 
 export interface JevSettings {
@@ -32,6 +41,8 @@ export interface JevSettings {
   readonly timeoutMs: number;
   readonly maxRelatedFiles: number;
   readonly scanForConsumers: boolean;
+  readonly reviewQuestions: boolean;
+  readonly concurrency: number;
   readonly calibrate: boolean;
 }
 
@@ -48,11 +59,14 @@ export interface NormalizedSideroomSettings {
 
 export const DEFAULT_SIDEROOM_SETTINGS: SideroomSettings = {
   guidelines: {
-    ttlTurns: 1,
+    ttlTurns: GUIDELINES_SESSION_TTL,
   },
   review: {
     maxPasses: 2,
-    skipWhenVerified: false,
+    skipWhenVerified: true,
+    nonTrivialSourceLines: DEFAULT_NON_TRIVIAL_SOURCE_LINES,
+    unreviewedDiffLines: DEFAULT_UNREVIEWED_DIFF_LINES,
+    unreviewedDiffFiles: DEFAULT_UNREVIEWED_DIFF_FILES,
   },
   jev: {
     endpoint: DEFAULT_JEV_ENDPOINT,
@@ -63,6 +77,8 @@ export const DEFAULT_SIDEROOM_SETTINGS: SideroomSettings = {
     timeoutMs: DEFAULT_JEV_TIMEOUT_MS,
     maxRelatedFiles: DEFAULT_JEV_MAX_RELATED_FILES,
     scanForConsumers: false,
+    reviewQuestions: false,
+    concurrency: DEFAULT_JEV_CONCURRENCY,
     calibrate: false,
   },
 };
@@ -134,7 +150,7 @@ export function normalizeSideroomSettings(
 
   const settings: SideroomSettings = {
     guidelines: {
-      ttlTurns: readPositiveInt({
+      ttlTurns: readNonNegativeInt({
         section: guidelinesSection,
         path: 'guidelines.ttlTurns',
         key: 'ttlTurns',
@@ -155,6 +171,27 @@ export function normalizeSideroomSettings(
         path: 'review.skipWhenVerified',
         key: 'skipWhenVerified',
         fallback: DEFAULT_SIDEROOM_SETTINGS.review.skipWhenVerified,
+        warnings,
+      }),
+      nonTrivialSourceLines: readNonNegativeInt({
+        section: reviewSection,
+        path: 'review.nonTrivialSourceLines',
+        key: 'nonTrivialSourceLines',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.review.nonTrivialSourceLines,
+        warnings,
+      }),
+      unreviewedDiffLines: readNonNegativeInt({
+        section: reviewSection,
+        path: 'review.unreviewedDiffLines',
+        key: 'unreviewedDiffLines',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.review.unreviewedDiffLines,
+        warnings,
+      }),
+      unreviewedDiffFiles: readNonNegativeInt({
+        section: reviewSection,
+        path: 'review.unreviewedDiffFiles',
+        key: 'unreviewedDiffFiles',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.review.unreviewedDiffFiles,
         warnings,
       }),
     },
@@ -221,6 +258,22 @@ export function normalizeSideroomSettings(
         key: 'calibrate',
         fallback: DEFAULT_SIDEROOM_SETTINGS.jev.calibrate,
         warnings,
+      }),
+      reviewQuestions: readBoolean({
+        section: jevSection,
+        path: 'jev.reviewQuestions',
+        key: 'reviewQuestions',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.jev.reviewQuestions,
+        warnings,
+      }),
+      concurrency: readIntBetween({
+        section: jevSection,
+        path: 'jev.concurrency',
+        key: 'concurrency',
+        fallback: DEFAULT_SIDEROOM_SETTINGS.jev.concurrency,
+        warnings,
+        minimum: 1,
+        maximum: MAX_JEV_CONCURRENCY,
       }),
     },
   };
@@ -304,6 +357,38 @@ function readPositiveInt({
     candidate < 1
   ) {
     warnings.push(`${path} must be a positive integer`);
+    return fallback;
+  }
+  return candidate;
+}
+
+interface BoundedIntSpec extends FieldSpec<number> {
+  readonly minimum: number;
+  readonly maximum: number;
+}
+
+function readIntBetween({
+  section,
+  key,
+  path,
+  fallback,
+  warnings,
+  minimum,
+  maximum,
+}: BoundedIntSpec): number {
+  const candidate = section[key];
+  if (candidate === undefined) {
+    return fallback;
+  }
+  if (
+    typeof candidate !== 'number' ||
+    !Number.isInteger(candidate) ||
+    candidate < minimum ||
+    candidate > maximum
+  ) {
+    warnings.push(
+      `${path} must be an integer between ${String(minimum)} and ${String(maximum)}`,
+    );
     return fallback;
   }
   return candidate;

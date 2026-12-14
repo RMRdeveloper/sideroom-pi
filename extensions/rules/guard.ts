@@ -7,13 +7,18 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { resolveFileToolPath } from '../shared/file-path.ts';
 import { readFileIfExists } from '../shared/read-file.ts';
+import { isTestPath } from '../shared/source-path.ts';
+import {
+  type AddedLine,
+  addedLinesWithPositions,
+} from '../shared/added-lines.ts';
 import {
   type OpenRuleNotes,
   registerRulesStatus,
   type RulesStatus,
 } from '../shared/rules-status.ts';
+import { languageForPath } from '../shared/language.ts';
 import {
-  languageForPath,
   RULE_LABEL,
   RULE_SEVERITY,
   type RuleId,
@@ -21,8 +26,6 @@ import {
 } from './catalog.ts';
 import { evaluateContextualChange } from './checks.ts';
 import {
-  type AddedLine,
-  addedLines,
   formatBlockReason,
   formatWarnings,
   type RuleViolation,
@@ -103,6 +106,7 @@ export function registerRulesGuard(pi: ExtensionAPI, state: RulesState): void {
           mutation.language,
           mutation.source,
           mutation.lines,
+          { testFile: isTestPath(mutation.path) },
         );
     const decision = decideRules(state, violations);
     return applyRulesOutcome(state, event.toolCallId, mutation.path, {
@@ -137,6 +141,9 @@ export function registerRulesGuard(pi: ExtensionAPI, state: RulesState): void {
     if (pending.violations.length > 0) {
       const ruleSet = new Set<RuleId>();
       for (const item of pending.violations) {
+        if (item.severity === SEVERITY.hint) {
+          continue;
+        }
         ruleSet.add(item.ruleId);
       }
       state.openNotes.set(pending.path, ruleSet);
@@ -263,7 +270,7 @@ function extractWrite(
   return {
     path,
     language: languageForPath(path),
-    lines: addedLines(previous, content),
+    lines: addedLinesWithPositions(previous, content),
     source: content,
     uncertain: false,
   };
@@ -280,7 +287,10 @@ function extractEdit(
   return {
     path,
     language: languageForPath(path),
-    lines: proposed === undefined ? [] : addedLines(previous, proposed),
+    lines:
+      proposed === undefined
+        ? []
+        : addedLinesWithPositions(previous, proposed),
     source: proposed,
     uncertain: proposed === undefined,
   };

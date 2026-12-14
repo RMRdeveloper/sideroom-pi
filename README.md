@@ -61,7 +61,7 @@ Sideroom answers each one with a small, opinionated surface:
 | Unresolved code questions | `sideroom_research` — proactive read-only investigation with references and bounded work |
 | Unapplied guidelines | `sideroom_rules` — mechanical checks that block or flag the lines you add |
 | Unchecked judgment rules | `jev` — asks a decision model about guide rules with visible evidence |
-| Unclear answers | `sideroom_persona` — one voice: direct, plain, and free of unnecessary technical words |
+| Unclear answers | `persona` — one voice: direct, plain, and free of unnecessary technical words |
 | Premature completion | Guidelines review — asks for relevant checks and reuses valid results |
 | Work left unexplained | `explain` — invites a walkthrough in the final response after meaningful work |
 
@@ -194,11 +194,11 @@ own, and grills the conflicting terms once, at the end.
 
 ### Codebase design & workflow skills
 
-Sideroom ships 13 packaged skills — 11 automatically discoverable by description
+Sideroom ships 12 packaged skills — 10 automatically discoverable by description
 (`sideroom-grill`, `sideroom-architecture`, `sideroom-codebase-design`,
 `sideroom-debug`, `sideroom-review`, `sideroom-test-design`,
 `sideroom-domain-modeling`, `sideroom-domain-scaffold`,
-`sideroom-user-stories`, `sideroom-persona`, `sideroom-visual-setup`) plus two
+`sideroom-user-stories`, `sideroom-visual-setup`) plus two
 marked `disable-model-invocation: true` (`sideroom-guidelines`, loaded by the
 pre-edit gate, and `sideroom-improve-architecture`, run explicitly via
 `/skill:sideroom-improve-architecture`).
@@ -284,25 +284,11 @@ without ever writing it to the session.
 
 ### Persona — one voice, not a costume
 
-`sideroom_persona` is the agent's voice, and there is exactly one of it. A
-short reminder rides the system prompt on every turn, so it survives
-compaction; the full guide lives in the on-demand `sideroom-persona` skill.
-The voice is direct and dry, free of filler. It uses everyday words even when
-you use technical terms. It keeps a technical term only when needed to
-understand or act, and explains it the first time. Emojis and decorative
-symbols in the lines a `write`/`edit` adds block the mutation; flattering
-openers, hedging, automatic apologies, and AI meta-commentary are answered
-with a capped steer. No profiles to switch and no profile selection to store.
-
-### Done — passive check observation
-
-`sideroom_done` detects the project's check command — `package.json` scripts
-(`check` → `test` → `lint` → `typecheck` → `types`) with the right
-package manager, `pytest`, `go test ./...`, `cargo test`, or a `make check`
-target — and observes checks the agent chooses to run. It shares successful
-results with guidelines review, so that review can reuse them. It never requests
-a continuation to run checks. A coverage notice can join an existing review or
-style continuation, but never opens one on its own.
+`persona` appends a single, compact voice block to the system prompt on every
+turn, so it stays active from the first token and survives compaction. The voice
+is direct, uses very plain everyday words even when you use technical terms,
+matches your language and variant, and avoids emojis and filler. No tool, no
+skill, no profiles, and no extra turns.
 
 ### Explain — the walkthrough invitation
 
@@ -469,21 +455,11 @@ itself.
 
 ### Persona contract
 
-- One built-in voice. No profiles, no switching, and no persisted profile
-  state; runtime guard counters stay in memory. The footer shows the run's block
-  and steer counts (`persona: direct · 2 blocks · 1 steer`) and drops back to
-  `persona: direct` on the next run.
-- Injection: a short reminder appended in `before_agent_start`, chained after
-  the other extensions and idempotent by heading, so it returns after
-  compaction.
-- Blocking: decorative symbols in the lines a `write`/`edit` adds. Full rewrites
-  resolve Pi path aliases before comparing existing content; semantic copyright,
-  trademark, and registration symbols remain valid. Three fires degrade the
-  prohibition to a steer; five clean mutations reset the counters.
-- Steering: one corrective message per violating assistant message, at most
-  three per run.
-- `sideroom_persona` takes no arguments and returns every rule and every
-  prohibition with its enforcement mode.
+- Delivery: one fixed, idempotent voice block appended on `before_agent_start`,
+  with no per-turn state interpolated into the system prompt.
+- Scope: agent prose, user-facing docs, and the text written inside
+  `sideroom_ask` and `sideroom_todo` (via the shared `TOOL_TEXT_VOICE_NOTE`).
+- No tool, no skill, no file blocking, no regex steer, and no footer status.
 
 ### Done contract
 

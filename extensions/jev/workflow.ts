@@ -24,7 +24,6 @@ export interface WorkflowEvidence {
   readonly files: Map<string, ChangedFileEvidence>;
   readonly completed: Map<string, string>;
   partial: boolean;
-  checks: 'unknown' | 'passed' | 'failed' | 'stale';
 }
 
 export function createWorkflowEvidence(): WorkflowEvidence {
@@ -32,7 +31,6 @@ export function createWorkflowEvidence(): WorkflowEvidence {
     files: new Map(),
     completed: new Map(),
     partial: false,
-    checks: 'unknown',
   };
 }
 
@@ -40,14 +38,12 @@ export function resetWorkflowEvidence(evidence: WorkflowEvidence): void {
   evidence.files.clear();
   evidence.completed.clear();
   evidence.partial = false;
-  evidence.checks = 'unknown';
 }
 
 export function recordFileEvidence(
   evidence: WorkflowEvidence,
   file: JevFileState,
 ): void {
-  evidence.checks = 'stale';
   evidence.files.delete(file.file.path);
   evidence.files.set(file.file.path, { file: file.file, change: file.change });
   if (evidence.files.size > MAX_EVIDENCE_FILES) {
@@ -135,19 +131,14 @@ export function buildBoardReview({
   for (const item of items) {
     evidence.completed.set(item.id, item.content);
   }
-  if (
-    newlyCompleted.length === 0 ||
-    (evidence.files.size === 0 &&
-      evidence.checks !== 'passed' &&
-      evidence.checks !== 'failed')
-  ) {
+  if (newlyCompleted.length === 0 || evidence.files.size === 0) {
     return undefined;
   }
   const files: ChangedFileEvidence[] = [];
   const state = {
     kind: 'completion',
     items: newlyCompleted,
-    evidence: { files, checks: evidence.checks, partial: evidence.partial },
+    evidence: { files, partial: evidence.partial },
   };
   const request: JevRequestBody = {
     model,
@@ -155,8 +146,8 @@ export function buildBoardReview({
     questions: {
       [GATE_RULE_ID]: JEV_TODO_GATE_QUESTION.question,
       'board-completion': question(
-        'Do the newly completed tasks make a concrete claim contradicted by the supplied code changes or check status? Check status concerns only the detected project check in this user turn and becomes stale after a mutation. Missing evidence, unknown/stale checks and partial files do not prove unfinished work. Do not require every task to involve code or tests. Flag only an explicit mismatch, such as claiming checks passed when the observed latest checks failed.',
-        'A completed task claims behavior or a check result demonstrably contradicted by visible evidence',
+        'Do the newly completed tasks make a concrete claim contradicted by the supplied code changes? Missing evidence and partial files do not prove unfinished work. Do not require every task to involve code or tests. Flag only an explicit mismatch visible in the supplied code changes.',
+        'A completed task claims behavior demonstrably contradicted by visible evidence',
       ),
     },
   };
@@ -167,12 +158,7 @@ export function buildBoardReview({
       state.evidence.partial = true;
     }
   }
-  return (files.length > 0 ||
-    evidence.checks === 'passed' ||
-    evidence.checks === 'failed') &&
-    requestFitsBudget(request)
-    ? request
-    : undefined;
+  return files.length > 0 && requestFitsBudget(request) ? request : undefined;
 }
 
 export function completionIds(input: unknown): ReadonlySet<string> {

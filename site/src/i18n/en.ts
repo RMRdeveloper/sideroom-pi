@@ -412,11 +412,6 @@ export const en = {
         href: '#ask',
         body: 'Something the repository already settles, so the user is never asked.',
       },
-      {
-        term: 'Detected check command',
-        href: '#close',
-        body: 'The project command observed to share successful results with review.',
-      },
     ],
   },
 
@@ -452,10 +447,6 @@ export const en = {
       {
         name: 'persona',
         does: 'The voice rules every user-facing answer follows.',
-      },
-      {
-        name: 'done',
-        does: 'Shares observed check results with review without forcing another response.',
       },
       {
         name: 'explain',
@@ -513,10 +504,6 @@ export const en = {
         name: 'sideroom-guidelines',
         does: 'The complete checklist and one guide per language.',
       },
-      {
-        name: 'sideroom-persona',
-        does: 'The voice rules, in full, for when an answer needs them.',
-      },
     ],
     languagesTitle: 'Languages',
     languagesLead:
@@ -525,7 +512,7 @@ export const en = {
 
   close: {
     title: 'Review the changes before finishing.',
-    note: 'Sideroom asks the agent to review its changes and run missing, failed or stale checks. Valid results can be reused; check observation never forces another response.',
+    note: 'When a run leaves open notes, skips tests on a non-trivial change, or edits widely without semantic review, Sideroom asks the agent to review its changes and run any missing, failed or stale checks.',
     stepTitle: 'Point it at your own rules.',
     stepBody:
       'The package ships the seed for the guidelines file. Copy it, then write your own rules into it; the guides are read before the first edit of a run, not after.',

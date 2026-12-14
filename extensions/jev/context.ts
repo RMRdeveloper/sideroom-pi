@@ -1,7 +1,20 @@
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { extname, join, posix, relative, sep } from 'node:path';
-import ignore from 'ignore';
-import { LANGUAGE, languageForPath } from '../rules/catalog.ts';
+import {
+  type Dirent,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { parseTsconfigAliases, type PathAlias } from './aliases.ts';
+import {
+  collectModuleImports,
+  importProbePaths,
+  importsTarget,
+} from './imports.ts';
+import ignore, { type Ignore } from 'ignore';
+import { LANGUAGE, languageForPath } from '../shared/language.ts';
 import {
   buildFileState,
   isSensitivePath,
@@ -16,27 +29,13 @@ const MAX_RELATED_FILES = 4;
 const MAX_SCAN_FILES = 1_024;
 const MAX_SCAN_DEPTH = 10;
 const MAX_CANDIDATE_BYTES = 32_000;
+const MAX_NEARBY_ENTRIES = 200;
 const IGNORE_FILES = ['.gitignore', '.ignore', '.fdignore'] as const;
 const SKIP_DIRECTORIES = new Set(['node_modules', 'dist', 'build', 'coverage']);
 
-const RELATIVE_IMPORT_PATTERNS: readonly RegExp[] = [
-  /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:\{[^}]*\}|[^\n;]+)\s*from\s*['"](\.[^'"]+)['"]/gmu,
-  /^[ \t]*import\s*['"](\.[^'"]+)['"]/gmu,
-  /^[ \t]*(?:(?:const|let|var)\s+[\w{} ,]+\s*=\s*)?require\s*\(\s*['"](\.[^'"]+)['"]/gmu,
-];
+const NEARBY_DIRECTORIES = ['', '__tests__', 'tests', 'test'] as const;
 
-const SPECIFIER_IMPORT_PATTERNS: readonly RegExp[] = [
-  /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:\{[^}]*\}|[^\n;]+)\s*from\s*['"]([^.'"][^'"]*)['"]/gmu,
-  /^[ \t]*import\s*['"]([^.'"][^'"]*)['"]/gmu,
-  /^[ \t]*(?:(?:const|let|var)\s+[\w{} ,]+\s*=\s*)?require\s*\(\s*['"]([^.'"][^'"]*)['"]/gmu,
-];
-
-export interface PathAlias {
-  readonly prefix: string;
-  readonly suffix: string;
-  readonly wildcard: boolean;
-  readonly targets: readonly string[];
-}
+const TEST_DIRECTORY_NAMES = new Set(['__tests__', 'tests', 'test']);
 
 export interface BuildContextOptions {
   readonly maxRelatedFiles?: number;
@@ -64,69 +63,6 @@ interface CachedAliases {
 const tsconfigAliasCache = new Map<string, CachedAliases>();
 const warnedTsconfigKeys = new Set<string>();
 
-export function parseTsconfigAliases(raw: string): PathAlias[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stripJsonComments(raw));
-  } catch (error) {
-    throw new Error('sideroom: invalid tsconfig.json', { cause: error });
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return [];
-  }
-  const compilerOptions = (parsed as { compilerOptions?: unknown })
-    .compilerOptions;
-  if (
-    typeof compilerOptions !== 'object' ||
-    compilerOptions === null ||
-    Array.isArray(compilerOptions)
-  ) {
-    return [];
-  }
-  const baseUrlRaw = (compilerOptions as { baseUrl?: unknown }).baseUrl;
-  const baseUrl =
-    typeof baseUrlRaw === 'string' && baseUrlRaw.trim() !== ''
-      ? baseUrlRaw.trim()
-      : '.';
-  const pathsRaw = (compilerOptions as { paths?: unknown }).paths;
-  if (
-    typeof pathsRaw !== 'object' ||
-    pathsRaw === null ||
-    Array.isArray(pathsRaw)
-  ) {
-    return [];
-  }
-  const aliases: PathAlias[] = [];
-  for (const [pattern, targetList] of Object.entries(
-    pathsRaw as Record<string, unknown>,
-  )) {
-    if (!Array.isArray(targetList)) {
-      continue;
-    }
-    const targets = targetList
-      .filter(
-        (entry): entry is string =>
-          typeof entry === 'string' && entry.trim() !== '',
-      )
-      .map((entry) => posix.normalize(posix.join(baseUrl, entry.trim())));
-    if (targets.length === 0) {
-      continue;
-    }
-    const starIndex = pattern.indexOf('*');
-    if (starIndex === -1) {
-      aliases.push({ prefix: pattern, suffix: '', wildcard: false, targets });
-    } else if (pattern.indexOf('*', starIndex + 1) === -1) {
-      aliases.push({
-        prefix: pattern.slice(0, starIndex),
-        suffix: pattern.slice(starIndex + 1),
-        wildcard: true,
-        targets,
-      });
-    }
-  }
-  return aliases;
-}
-
 export function buildContextualState(
   cwd: string,
   path: string,
@@ -152,7 +88,7 @@ export function buildContextualState(
     language === LANGUAGE.typescript || language === LANGUAGE.javascript
       ? readTsconfigAliases(root, options.onWarning)
       : [];
-  const imported = references(path, body, aliases);
+  const imported = collectModuleImports({ path, body, aliases });
 
   if (maxRelatedFiles === 0) {
     const partial = imported.size > 0;
@@ -160,20 +96,27 @@ export function buildContextualState(
     return stateFitsBudget(state, model) ? state : undefined;
   }
 
-  const scan = scanSourceFiles(root, path);
+  const scan = scanForConsumers
+    ? scanSourceFiles(root, path)
+    : directCandidates({ root, path, imported });
+  const isRelatedTest = scanForConsumers ? isCompanionTest : isNearbyTest;
   const related: JevRelatedFile[] = [];
   let partial = scan.partial;
   const matches = scan.candidates
     .flatMap((candidate) => {
-      const importedByTarget = matchesReference(imported, candidate.path);
+      const importedByTarget = importsTarget(imported, candidate.path);
       const consumesTarget =
         scanForConsumers &&
-        matchesReference(
-          references(candidate.path, candidate.body, aliases),
+        importsTarget(
+          collectModuleImports({
+            path: candidate.path,
+            body: candidate.body,
+            aliases,
+          }),
           path,
         );
-      const companionTest = isCompanionTest(path, candidate.path);
-      const testedSource = isCompanionTest(candidate.path, path);
+      const companionTest = isRelatedTest(path, candidate.path);
+      const testedSource = isRelatedTest(candidate.path, path);
       if (
         !importedByTarget &&
         !consumesTarget &&
@@ -216,7 +159,7 @@ export function buildContextualState(
   if (
     [...imported].some(
       (name) =>
-        !related.some((file) => matchesReference(new Set([name]), file.path)),
+        !related.some((file) => importsTarget(new Set([name]), file.path)),
     )
   ) {
     partial = true;
@@ -282,58 +225,6 @@ function readTsconfigAliases(
     }
     return [];
   }
-}
-
-function stripJsonComments(text: string): string {
-  let output = '';
-  let inString = false;
-  let inLineComment = false;
-  let inBlockComment = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index];
-    const next = text[index + 1];
-    if (inLineComment) {
-      if (character === '\n') {
-        inLineComment = false;
-        output += character;
-      }
-      continue;
-    }
-    if (inBlockComment) {
-      if (character === '*' && next === '/') {
-        inBlockComment = false;
-        index += 1;
-      }
-      continue;
-    }
-    if (inString) {
-      output += character;
-      if (character === '\\' && next !== undefined) {
-        output += next;
-        index += 1;
-      } else if (character === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (character === '"') {
-      inString = true;
-      output += character;
-      continue;
-    }
-    if (character === '/' && next === '/') {
-      inLineComment = true;
-      index += 1;
-      continue;
-    }
-    if (character === '/' && next === '*') {
-      inBlockComment = true;
-      index += 1;
-      continue;
-    }
-    output += character;
-  }
-  return output.replace(/,\s*([}\]])/gu, '$1');
 }
 
 function scanSourceFiles(root: string, editedPath: string): ScanResult {
@@ -427,151 +318,6 @@ function exists(path: string): boolean {
   }
 }
 
-function modulePath(path: string): string {
-  const extension = extname(path);
-  const withoutExtension = extension ? path.slice(0, -extension.length) : path;
-  return withoutExtension.endsWith('/index')
-    ? withoutExtension.slice(0, -'/index'.length)
-    : withoutExtension;
-}
-
-function resolveAliasedSpecifier(
-  specifier: string,
-  aliases: readonly PathAlias[],
-): string[] {
-  const resolved: string[] = [];
-  for (const alias of aliases) {
-    if (!alias.wildcard) {
-      if (specifier === alias.prefix) {
-        for (const target of alias.targets) {
-          resolved.push(modulePath(posix.normalize(target)));
-        }
-      }
-      continue;
-    }
-    if (
-      specifier.length >= alias.prefix.length + alias.suffix.length &&
-      specifier.startsWith(alias.prefix) &&
-      specifier.endsWith(alias.suffix)
-    ) {
-      const captured = specifier.slice(
-        alias.prefix.length,
-        specifier.length - alias.suffix.length,
-      );
-      for (const target of alias.targets) {
-        resolved.push(
-          modulePath(posix.normalize(target.replace('*', captured))),
-        );
-      }
-    }
-  }
-  return resolved;
-}
-
-function references(
-  path: string,
-  body: string,
-  aliases: readonly PathAlias[] = [],
-): Set<string> {
-  const names = new Set<string>();
-  const language = languageForPath(path);
-  const code = body.replace(/\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*$/gmu, '');
-  if (language === LANGUAGE.typescript || language === LANGUAGE.javascript) {
-    for (const pattern of RELATIVE_IMPORT_PATTERNS) {
-      for (const match of code.matchAll(pattern)) {
-        const specifier = match[1];
-        if (specifier) {
-          names.add(
-            modulePath(
-              posix.normalize(posix.join(posix.dirname(path), specifier)),
-            ),
-          );
-        }
-      }
-    }
-    if (aliases.length > 0) {
-      for (const pattern of SPECIFIER_IMPORT_PATTERNS) {
-        for (const match of code.matchAll(pattern)) {
-          const specifier = match[1];
-          if (specifier) {
-            for (const target of resolveAliasedSpecifier(specifier, aliases)) {
-              names.add(target);
-            }
-          }
-        }
-      }
-    }
-  }
-  if (language === LANGUAGE.python) {
-    for (const match of code.matchAll(
-      /^[ \t]*from\s+(\.+)([\w.]*)\s+import\b/gmu,
-    )) {
-      const dots = match[1]?.length ?? 0;
-      const specifier = match[2]?.replaceAll('.', '/') ?? '';
-      const parent = posix.resolve(
-        '/',
-        posix.dirname(path),
-        ...Array(dots - 1).fill('..'),
-      );
-      names.add(modulePath(posix.join(parent.slice(1), specifier)));
-    }
-  }
-  if (language === LANGUAGE.rust) {
-    let sourceRoot = posix.dirname(path);
-    if (path.startsWith('src/')) {
-      sourceRoot = 'src';
-    } else if (path.includes('/src/')) {
-      sourceRoot = path.slice(0, path.indexOf('/src/') + '/src'.length);
-    }
-    for (const match of code.matchAll(
-      /^[ \t]*(?:pub\s+)?(?:use|mod)\s+(crate::)?([\w:]+)\s*[;{]/gmu,
-    )) {
-      const specifier = match[2]?.replaceAll('::', '/');
-      if (specifier) {
-        const from = match[1] ? sourceRoot : posix.dirname(path);
-        names.add(modulePath(posix.join(from, specifier)));
-      }
-    }
-  }
-  if (language === LANGUAGE.php) {
-    for (const match of code.matchAll(
-      /^[ \t]*(?:require|include)(?:_once)?\s*(?:\(?\s*__DIR__\s*\.\s*)?['"](\.[^'"]+|\/[^'"]+)['"]/gmu,
-    )) {
-      const specifier = match[1];
-      if (specifier) {
-        names.add(
-          modulePath(
-            posix.normalize(posix.join(posix.dirname(path), specifier)),
-          ),
-        );
-      }
-    }
-  }
-  if (language === LANGUAGE.java) {
-    for (const match of code.matchAll(
-      /^[ \t]*import\s+(?:static\s+)?([\w.]+)\s*;/gmu,
-    )) {
-      const specifier = match[1]?.replaceAll('.', '/');
-      if (specifier) {
-        names.add(specifier);
-      }
-    }
-  }
-  if (language === LANGUAGE.go) {
-    for (const declaration of code.matchAll(
-      /^[ \t]*import\s*(?:\(([^)]*)\)|"([^"\n]+)")/gmu,
-    )) {
-      const quoted = declaration[1] ?? `"${declaration[2] ?? ''}"`;
-      for (const match of quoted.matchAll(/"([^"\n]+)"/gu)) {
-        if (match[1]) {
-          names.add(match[1]);
-        }
-      }
-    }
-  }
-  return names;
-}
-
 function compareText(left: string, right: string): number {
   if (left < right) {
     return -1;
@@ -580,29 +326,6 @@ function compareText(left: string, right: string): number {
     return 1;
   }
   return 0;
-}
-
-function matchesReference(names: ReadonlySet<string>, path: string): boolean {
-  const target = modulePath(path);
-  if (names.has(target)) {
-    return true;
-  }
-  for (const name of names) {
-    if (path.endsWith('.java') && target.endsWith(`/${name}`)) {
-      return true;
-    }
-    if (path.endsWith('.go')) {
-      const packageParts = name.split('/');
-      const packageSuffix = packageParts.slice(-2).join('/');
-      if (
-        packageParts.length >= 2 &&
-        posix.dirname(path).endsWith(`/${packageSuffix}`)
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 function isCompanionTest(source: string, candidate: string): boolean {
@@ -621,5 +344,299 @@ function isCompanionTest(source: string, candidate: string): boolean {
     testStem === `${stem}_test` ||
     testStem === `test_${stem}` ||
     testStem === `${stem}Test`
+  );
+}
+
+function isNearbyTest(source: string, candidate: string): boolean {
+  if (isTestPath(source) || !isTestPath(candidate)) {
+    return false;
+  }
+  const stem = posix.basename(source, extname(source));
+  const testStem = posix.basename(candidate, extname(candidate));
+  if (
+    testStem !== `${stem}.test` &&
+    testStem !== `${stem}.spec` &&
+    testStem !== `${stem}_test` &&
+    testStem !== `test_${stem}` &&
+    testStem !== `${stem}Test`
+  ) {
+    return false;
+  }
+  const sourceDirectory = posix.dirname(source);
+  const candidateDirectory = posix.dirname(candidate);
+  if (sourceDirectory === candidateDirectory) {
+    return true;
+  }
+  return (
+    TEST_DIRECTORY_NAMES.has(posix.basename(candidateDirectory)) &&
+    posix.dirname(candidateDirectory) === sourceDirectory
+  );
+}
+
+function directCandidates({
+  root,
+  path,
+  imported,
+}: {
+  readonly root: string;
+  readonly path: string;
+  readonly imported: ReadonlySet<string>;
+}): ScanResult {
+  const candidates: Candidate[] = [];
+  const seen = new Set<string>([path]);
+  const ignoreCache = new Map<string, Ignore>();
+  let partial = false;
+
+  for (const name of imported) {
+    const resolved = resolveImportedCandidate(root, name, ignoreCache);
+    if (resolved === undefined) {
+      partial = true;
+      continue;
+    }
+    if (seen.has(resolved.path)) {
+      continue;
+    }
+    seen.add(resolved.path);
+    candidates.push(resolved);
+  }
+
+  for (const candidate of nearbyTestCandidates(root, path, ignoreCache)) {
+    if (seen.has(candidate.path)) {
+      continue;
+    }
+    seen.add(candidate.path);
+    candidates.push(candidate);
+  }
+
+  return { candidates, partial };
+}
+
+function resolveImportedCandidate(
+  root: string,
+  name: string,
+  ignoreCache: Map<string, Ignore>,
+): Candidate | undefined {
+  if (name.length === 0 || name.startsWith('..') || isAbsolute(name)) {
+    return undefined;
+  }
+  for (const path of importProbePaths(name)) {
+    const candidate = readCandidate(root, path, ignoreCache);
+    if (candidate !== undefined) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function nearbyTestCandidates(
+  root: string,
+  editedPath: string,
+  ignoreCache: Map<string, Ignore>,
+): Candidate[] {
+  const directory = posix.dirname(editedPath);
+  const parent = posix.dirname(directory);
+  const directories = new Set<string>();
+  for (const base of [directory, parent]) {
+    for (const name of NEARBY_DIRECTORIES) {
+      directories.add(name === '' ? base : posix.join(base, name));
+    }
+  }
+
+  const candidates: Candidate[] = [];
+  for (const current of directories) {
+    for (const candidatePath of listFiles(root, current, ignoreCache)) {
+      if (candidatePath === editedPath) {
+        continue;
+      }
+      if (
+        !isNearbyTest(editedPath, candidatePath) &&
+        !isNearbyTest(candidatePath, editedPath)
+      ) {
+        continue;
+      }
+      const candidate = readCandidate(root, candidatePath, ignoreCache);
+      if (candidate !== undefined) {
+        candidates.push(candidate);
+      }
+    }
+  }
+  return candidates;
+}
+
+function hasSkippedDirectory(relativePath: string): boolean {
+  for (const segment of relativePath.split('/')) {
+    if (SKIP_DIRECTORIES.has(segment)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function directoryIgnoreMatcher(
+  root: string,
+  directory: string,
+  ignoreCache: Map<string, Ignore>,
+): Ignore {
+  const normalized = directory === '.' ? '' : directory;
+  const cached = ignoreCache.get(normalized);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const rules: string[] = [];
+  const absoluteDir = normalized === '' ? root : join(root, normalized);
+  for (const name of IGNORE_FILES) {
+    const file = join(absoluteDir, name);
+    if (!exists(file)) {
+      continue;
+    }
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/u)) {
+      const trimmed = line.trim();
+      if (!trimmed || (trimmed.startsWith('#') && !trimmed.startsWith('\\#'))) {
+        continue;
+      }
+      rules.push(line);
+    }
+  }
+  const matcher = ignore().add(rules);
+  ignoreCache.set(normalized, matcher);
+  return matcher;
+}
+
+function isIgnoredPath({
+  root,
+  relativePath,
+  isDirectory,
+  ignoreCache,
+}: {
+  readonly root: string;
+  readonly relativePath: string;
+  readonly isDirectory: boolean;
+  readonly ignoreCache: Map<string, Ignore>;
+}): boolean {
+  const normalized = posix.normalize(relativePath).replace(/^\.\//u, '');
+  if (normalized === '' || normalized === '.') {
+    return false;
+  }
+  const parts = normalized.split('/');
+  let prefix = '';
+  for (let index = 0; index < parts.length; index += 1) {
+    const matcher = directoryIgnoreMatcher(root, prefix, ignoreCache);
+    const tail = parts.slice(index).join('/');
+    const target = isDirectory ? `${tail}/` : tail;
+    if (matcher.ignores(target)) {
+      return true;
+    }
+    if (index < parts.length - 1) {
+      const currentSegment = parts[index] ?? '';
+      if (matcher.ignores(`${currentSegment}/`)) {
+        return true;
+      }
+      prefix = prefix === '' ? currentSegment : `${prefix}/${currentSegment}`;
+    }
+  }
+  return false;
+}
+
+function isRealPathUnchanged(root: string, relativePath: string): boolean {
+  const normalized = posix.normalize(relativePath).replace(/^\.\//u, '');
+  const expected =
+    normalized === '' || normalized === '.' ? root : resolve(root, normalized);
+  try {
+    const actual = realpathSync(expected);
+    return actual === expected;
+  } catch (error) {
+    if (isMissingPath(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function listFiles(
+  root: string,
+  directory: string,
+  ignoreCache: Map<string, Ignore>,
+): readonly string[] {
+  const normalized = posix.normalize(directory).replace(/^\.\//u, '');
+  if (
+    normalized.startsWith('..') ||
+    isAbsolute(normalized) ||
+    (normalized !== '.' && normalized !== '' && isSensitivePath(normalized)) ||
+    hasSkippedDirectory(normalized) ||
+    isIgnoredPath({
+      root,
+      relativePath: normalized,
+      isDirectory: true,
+      ignoreCache,
+    }) ||
+    !isRealPathUnchanged(root, normalized)
+  ) {
+    return [];
+  }
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(join(root, normalized), { withFileTypes: true });
+  } catch (error) {
+    if (isMissingPath(error)) {
+      return [];
+    }
+    throw error;
+  }
+  return entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name)
+    .sort(compareText)
+    .slice(0, MAX_NEARBY_ENTRIES)
+    .map((name) =>
+      normalized === '.' || normalized === '' ? name : posix.join(normalized, name),
+    );
+}
+
+function readCandidate(
+  root: string,
+  relativePath: string,
+  ignoreCache: Map<string, Ignore>,
+): Candidate | undefined {
+  const normalized = posix.normalize(relativePath).replace(/^\.\//u, '');
+  if (
+    normalized.startsWith('..') ||
+    isAbsolute(normalized) ||
+    isSensitivePath(normalized) ||
+    hasSkippedDirectory(normalized) ||
+    languageForPath(normalized) === LANGUAGE.generic ||
+    isIgnoredPath({
+      root,
+      relativePath: normalized,
+      isDirectory: false,
+      ignoreCache,
+    })
+  ) {
+    return undefined;
+  }
+  const absolute = join(root, normalized);
+  try {
+    const stats = lstatSync(absolute);
+    if (
+      stats.isSymbolicLink() ||
+      !stats.isFile() ||
+      stats.size > MAX_CANDIDATE_BYTES ||
+      !isRealPathUnchanged(root, normalized)
+    ) {
+      return undefined;
+    }
+    return { path: normalized, body: readFileSync(absolute, 'utf8') };
+  } catch (error) {
+    if (isMissingPath(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function isMissingPath(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'ENOTDIR')
   );
 }

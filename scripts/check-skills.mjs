@@ -17,6 +17,8 @@ const LANGUAGES_ROOT = join(
 const KEBAB_CASE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const EXTERNAL_SIDEROOM_NAMES = new Set(['sideroom-dsh', 'sideroom-pi']);
 const EXPECTED_RULE_COUNT = 20;
+const MAX_DESCRIPTION_CHARS = 280;
+const MAX_SKILL_LINES = 120;
 const MAX_LANGUAGE_GUIDE_LINES = 140;
 
 const failures = [];
@@ -173,12 +175,6 @@ function verifyPiAlignment({ skillName, frontmatter, body, label }) {
       `${label}: sideroom-improve-architecture must set disable-model-invocation: true`,
     );
   }
-  if (skillName === 'sideroom-persona') {
-    check(
-      /Blocked on `write`\/`edit`/i.test(body),
-      `${label}: must document Pi active write/edit blocking for decorative symbols`,
-    );
-  }
   if (skillName === 'sideroom-grill') {
     check(
       /\bsideroom_ask\b/.test(body),
@@ -244,10 +240,21 @@ function verifySkills() {
       frontmatter.description.trim() !== '',
       `${label}: frontmatter "description" must be a non-empty string`,
     );
+    if (typeof frontmatter.description === 'string') {
+      const descriptionLength = frontmatter.description.trim().length;
+      check(
+        descriptionLength <= MAX_DESCRIPTION_CHARS,
+        `${label}: frontmatter "description" must be <= ${MAX_DESCRIPTION_CHARS} chars (found ${descriptionLength})`,
+      );
+    }
     check(
-      typeof frontmatter.whenToUse === 'string' &&
-      frontmatter.whenToUse.trim() !== '',
-      `${label}: frontmatter "whenToUse" must be a non-empty string`,
+      frontmatter.whenToUse === undefined,
+      `${label}: put activation and exclusion boundaries in "description" instead of "whenToUse" (Pi only exposes "description")`,
+    );
+    const skillLineCount = raw.split(/\r?\n/).length;
+    check(
+      skillLineCount <= MAX_SKILL_LINES,
+      `${label}: expected compact skill (<= ${MAX_SKILL_LINES} lines, found ${skillLineCount})`,
     );
     check(
       typeof frontmatter.license === 'string' &&

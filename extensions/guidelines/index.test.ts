@@ -141,13 +141,89 @@ test('requires completed reads before a later tool round can mutate', () => {
   assert.equal(toolCall(typescriptWrite), undefined);
 
   beforeAgentStart({ systemPrompt: 'base prompt' } as never);
-  activeTools = ['edit', 'write'];
+  activeTools = [];
   const inactiveRead = toolCall({
     toolName: 'write',
-    input: { path: 'README.md' },
+    input: { path: 'main.go' },
   } as never) as GuardResult;
   assert.equal(inactiveRead?.block, true);
   assert.match(inactiveRead?.reason ?? '', /read tool is inactive/);
+});
+
+test('does not gate files that have no language guide', () => {
+  const handlers = new Map<string, EventHandler>();
+  const api = {
+    getActiveTools: () => ['read', 'edit', 'write'],
+    on(name: string, handler: EventHandler) {
+      chain(handlers, name, handler);
+    },
+    events: { on() {} },
+  } as unknown as ExtensionAPI;
+
+  registerGuidelines(api);
+  const toolCall = handlers.get('tool_call');
+  assert.ok(toolCall);
+
+  for (const path of [
+    'README.md',
+    'package.json',
+    '.changeset/good-news.md',
+    '.github/workflows/ci.yml',
+    'notes.txt',
+  ]) {
+    assert.equal(
+      toolCall({ toolName: 'write', input: { path } } as never),
+      undefined,
+      path,
+    );
+  }
+
+  const source = toolCall({
+    toolName: 'write',
+    input: { path: 'src/example.ts' },
+  } as never) as GuardResult;
+  assert.equal(source?.block, true);
+  assert.match(source?.reason ?? '', /typescript\.md/);
+});
+
+test('keeps loaded guides across prompts and reloads them after a branch change', () => {
+  const handlers = new Map<string, EventHandler>();
+  const api = {
+    getActiveTools: () => ['read', 'edit', 'write'],
+    on(name: string, handler: EventHandler) {
+      chain(handlers, name, handler);
+    },
+    events: { on() {} },
+  } as unknown as ExtensionAPI;
+
+  registerGuidelines(api);
+  const beforeAgentStart = handlers.get('before_agent_start');
+  const toolCall = handlers.get('tool_call');
+  const sessionTree = handlers.get('session_tree');
+  assert.ok(beforeAgentStart);
+  assert.ok(toolCall);
+  assert.ok(sessionTree);
+
+  const cwd = process.cwd();
+  const typescriptGuidePath = join(
+    dirname(GUIDELINE_SKILL_PATH),
+    'references/languages/typescript.md',
+  );
+  const typescriptWrite = {
+    toolName: 'write',
+    input: { path: 'src/example.ts' },
+  } as never;
+
+  beforeAgentStart({ systemPrompt: 'base prompt' } as never);
+  finishRead(handlers, { path: GUIDELINE_SKILL_PATH }, { cwd });
+  finishRead(handlers, { path: typescriptGuidePath }, { cwd });
+  assert.equal(toolCall(typescriptWrite), undefined);
+
+  beforeAgentStart({ systemPrompt: 'base prompt' } as never);
+  assert.equal(toolCall(typescriptWrite), undefined);
+
+  sessionTree({} as never);
+  assert.equal((toolCall(typescriptWrite) as GuardResult)?.block, true);
 });
 
 test('resolves relative and dotted guide paths against the session cwd', () => {

@@ -30,6 +30,12 @@ One option a user picks in a multiple-selection question. A single-selection ans
 
 _Avoid: choice, pick._
 
+## Note
+
+The optional free text a user writes on the submit step of a questionnaire batch. It travels with the answers and counts as part of the answer, never as an answer of its own: it fills no unanswered question and replaces neither Out of scope nor a custom answer.
+
+_Avoid: comment, message, remark._
+
 ## Work board
 
 The session-backed, user-visible list of work items maintained through `sideroom_todo`. A board with pending work has exactly one active item, and its state follows the current session branch.

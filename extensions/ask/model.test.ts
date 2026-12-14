@@ -5,6 +5,7 @@ import {
   CUSTOM_LABEL,
   CUSTOM_VALUE,
   formatAnswerLines,
+  normalizeNote,
   normalizeQuestions,
   OUT_OF_SCOPE_LABEL,
   parseAskParams,
@@ -244,39 +245,45 @@ test('keeps the recommended option label intact and always appends Out of scope 
 
 test('formats selected, recommended, custom, and out-of-scope answers for the model', () => {
   const questions = normalizeQuestions(sampleParams().questions);
-  const lines = formatAnswerLines(questions, [
-    {
-      id: 'scope',
-      value: 'pilot',
-      label: 'Pilot with one team',
-      wasCustom: false,
-      outOfScope: false,
-      index: 1,
-    },
-    {
-      id: 'store',
-      value: 'ship next week',
-      label: 'ship next week',
-      wasCustom: true,
-      outOfScope: false,
-      index: 5,
-    },
-  ]);
+  const lines = formatAnswerLines({
+    questions,
+    answers: [
+      {
+        id: 'scope',
+        value: 'pilot',
+        label: 'Pilot with one team',
+        wasCustom: false,
+        outOfScope: false,
+        index: 1,
+      },
+      {
+        id: 'store',
+        value: 'ship next week',
+        label: 'ship next week',
+        wasCustom: true,
+        outOfScope: false,
+        index: 5,
+      },
+    ],
+  });
   assert.deepEqual(lines, [
     'Scope: user selected: 1. Pilot with one team',
     'Q2: user wrote: ship next week',
   ]);
   assert.equal(
-    formatAnswerLines(questions, [
-      {
-        id: 'scope',
-        value: OUT_OF_SCOPE_LABEL,
-        label: OUT_OF_SCOPE_LABEL,
-        wasCustom: false,
-        outOfScope: true,
-        index: 3,
-      },
-    ])[0],
+    formatAnswerLines({
+      questions,
+      answers: [
+        {
+          id: 'scope',
+          value: OUT_OF_SCOPE_LABEL,
+          label: OUT_OF_SCOPE_LABEL,
+          wasCustom: false,
+          outOfScope: true,
+          index: 3,
+        },
+      ],
+    })[0],
     'Scope: Out of scope',
   );
 });
@@ -462,6 +469,42 @@ test('rejects an empty recommendedIndices list with a specific message', () => {
   }
 });
 
+test('appends the user note after the answers', () => {
+  const questions = normalizeQuestions(sampleParams().questions);
+  const lines = formatAnswerLines({
+    questions,
+    answers: [
+      {
+        id: 'scope',
+        value: 'pilot',
+        label: 'Pilot with one team',
+        wasCustom: false,
+        outOfScope: false,
+        index: 1,
+      },
+    ],
+    note: '  We only have one team ready.\nStart there.  ',
+  });
+
+  assert.deepEqual(lines, [
+    'Scope: user selected: 1. Pilot with one team',
+    'Note: We only have one team ready.\nStart there.',
+  ]);
+});
+
+test('drops a note that holds only whitespace', () => {
+  const questions = normalizeQuestions(sampleParams().questions);
+  const lines = formatAnswerLines({
+    questions,
+    answers: [],
+    note: '   \n ',
+  });
+
+  assert.deepEqual(lines, []);
+  assert.equal(normalizeNote('   \n '), undefined);
+  assert.equal(normalizeNote('  keep me  '), 'keep me');
+});
+
 test('formats every selection of a multiple-selection answer', () => {
   const questions = normalizeQuestions([
     {
@@ -476,20 +519,23 @@ test('formats every selection of a multiple-selection answer', () => {
       recommendedIndices: [0, 1],
     },
   ]);
-  const lines = formatAnswerLines(questions, [
-    {
-      id: 'concerns',
-      value: 'perf',
-      label: 'Performance',
-      wasCustom: false,
-      outOfScope: false,
-      index: 1,
-      selections: [
-        { value: 'perf', label: 'Performance', index: 1 },
-        { value: 'a11y', label: 'Accessibility', index: 2 },
-      ],
-    },
-  ]);
+  const lines = formatAnswerLines({
+    questions,
+    answers: [
+      {
+        id: 'concerns',
+        value: 'perf',
+        label: 'Performance',
+        wasCustom: false,
+        outOfScope: false,
+        index: 1,
+        selections: [
+          { value: 'perf', label: 'Performance', index: 1 },
+          { value: 'a11y', label: 'Accessibility', index: 2 },
+        ],
+      },
+    ],
+  });
   assert.deepEqual(lines, [
     'Concerns: user selected: 1. Performance, 2. Accessibility',
   ]);

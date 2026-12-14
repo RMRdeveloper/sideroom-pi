@@ -6,7 +6,7 @@ import { Type } from 'typebox';
 import { CONTEXT_FINALIZATION, shouldFinishResearch } from './context.ts';
 import { researchGit } from './git.ts';
 import { ResearchReportSchema } from './model.ts';
-import { createResearchReader, type ResearchReaderOptions } from './reader.ts';
+import { createResearchReader, MAX_GREP_SEARCH_CHARS, type ResearchReaderOptions } from './reader.ts';
 import { searchResearchFiles } from './search.ts';
 
 const RESEARCH_INSTRUCTIONS = [
@@ -17,7 +17,6 @@ const RESEARCH_INSTRUCTIONS = [
   'Give file references and identify missing evidence. Do not claim tests were run. Mark a question blocking when a decision or source is needed before the intended change; a blocking question requires a partial or blocked report.',
   'Trace relevant behavior to its consumers, seek contradictory evidence, and expand scope only when needed. Reuse the supplied findings unless incomplete or stale; do not invent alternatives when evidence already resolves the question.',
   'A search without results does not prove absence: state its scope. Web access is unavailable; identify needed external evidence as pending.',
-  'When calling tools, include one up-to-date partial report as a single JSON object in a text block, with no introduction and no markdown fence, so it can be recovered if the work stops.',
   `End with one JSON object matching this schema, with no markdown: ${JSON.stringify(ResearchReportSchema)}`,
 ].join('\n');
 
@@ -34,6 +33,11 @@ const SearchSchema = Type.Object({
   paths: Type.Array(Type.String({ minLength: 1, maxLength: 2_000 }), { minItems: 1, maxItems: 20 }),
   text: Type.String({ minLength: 1, maxLength: 200 }),
   offset: Type.Optional(Type.Integer({ minimum: 1, maximum: 64_001 })),
+});
+
+const GrepSchema = Type.Object({
+  path: Type.String({ minLength: 1, maxLength: 4096 }),
+  text: Type.String({ minLength: 1, maxLength: MAX_GREP_SEARCH_CHARS }),
 });
 
 const GitSchema = Type.Object({
@@ -90,13 +94,23 @@ export async function createResearchAgent(
       details: undefined,
     }),
   };
+  const grepTool: AgentTool<typeof GrepSchema> = {
+    name: 'research_grep',
+    label: 'Search a project directory',
+    description: 'Find literal text inside one project directory, respecting ignore files and skipping build output and symbolic links. Prefer this over listing directories and searching files one by one.',
+    parameters: GrepSchema,
+    execute: async (_id, { path, text }, signal) => ({
+      content: [{ type: 'text', text: await reader.grep({ path, text, signal }) }],
+      details: undefined,
+    }),
+  };
   const registry = ctx.modelRegistry;
   return new Agent({
     initialState: {
       model: ctx.model,
       thinkingLevel: ctx.thinkingLevel ?? 'off',
       systemPrompt: `${RESEARCH_INSTRUCTIONS}\nWorking directory: ${JSON.stringify(cwd)}`,
-      tools: [listTool, readTool, searchTool, gitTool],
+      tools: [listTool, readTool, searchTool, grepTool, gitTool],
     },
     prepareNextTurnWithContext: ({ context }) => {
       if (!shouldFinishResearch(context.messages, ctx.model?.contextWindow ?? 0)) {
@@ -109,6 +123,6 @@ export async function createResearchAgent(
     },
     streamFn: (model, context, streamOptions) => registry.streamSimple(model, context, streamOptions),
     sessionId: randomUUID(),
-    toolExecution: 'sequential',
+    toolExecution: 'parallel',
   });
 }

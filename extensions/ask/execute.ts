@@ -39,7 +39,11 @@ export async function executeAsk(
     content: [
       {
         type: 'text',
-        text: formatAnswerLines(parsed.questions, result.answers).join('\n'),
+        text: formatAnswerLines({
+          questions: parsed.questions,
+          answers: result.answers,
+          note: result.note,
+        }).join('\n'),
       },
     ],
     details: result,

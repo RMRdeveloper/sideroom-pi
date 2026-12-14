@@ -1,57 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { languageForPath } from './catalog.ts';
+import { languageForPath } from '../shared/language.ts';
 import { evaluateAddedLines } from './checks.ts';
+import { addedLinesWithPositions } from '../shared/added-lines.ts';
 import {
-  addedLines,
   formatBlockReason,
   formatWarnings,
   type RuleViolation,
 } from './model.ts';
 
 function evaluate(path: string, previous: string | undefined, next: string) {
-  return evaluateAddedLines(languageForPath(path), addedLines(previous, next));
+  return evaluateAddedLines(
+    languageForPath(path),
+    addedLinesWithPositions(previous, next),
+  );
 }
 
 function ruleIds(violations: readonly RuleViolation[]): string[] {
   return violations.map((violation) => violation.ruleId);
 }
 
-test('addedLines treats every non-blank line as new without a previous file', () => {
-  assert.deepEqual(addedLines(undefined, 'a\n\nb\n'), [
-    { line: 1, text: 'a' },
-    { line: 3, text: 'b' },
-  ]);
-});
-
-test('addedLines reports only lines that are new against the previous file', () => {
-  const lines = addedLines('same\nold\n', 'same\nnew\n');
-  assert.deepEqual(lines, [{ line: 2, text: 'new' }]);
-});
-
-test('addedLines consumes duplicate previous lines once', () => {
-  const lines = addedLines('const a = 1;\n', 'const a = 1;\nconst a = 1;\n');
-  assert.deepEqual(lines, [{ line: 2, text: 'const a = 1;' }]);
-});
-
-test('addedLines ignores moved and reindented lines', () => {
-  const lines = addedLines('first();\nsecond();\n', '  second();\nfirst();\n');
-  assert.deepEqual(lines, []);
-});
-
-test('addedLines reports inserted lines at their new positions', () => {
-  const lines = addedLines(
-    'first();\nlast();\n',
-    'first();\ninserted();\nlast();\n',
-  );
-  assert.deepEqual(lines, [{ line: 2, text: 'inserted();' }]);
-});
-
-test('addedLines normalizes CRLF line endings and recognizes mts, cts, and pyi', () => {
-  assert.deepEqual(
-    addedLines('first();\r\n', 'first();\r\nsecond();\r\n'),
-    [{ line: 2, text: 'second();' }],
-  );
+test('recognizes mts, cts, and pyi paths', () => {
   assert.equal(languageForPath('src/config.mts'), 'typescript');
   assert.equal(languageForPath('src/config.cts'), 'typescript');
   assert.equal(languageForPath('src/types.pyi'), 'python');
@@ -160,21 +129,68 @@ test('flags except pass in Python', () => {
   );
 });
 
-test('warns about banned identifier names', () => {
-  const violations = evaluate('src/user.ts', undefined, 'const data = 1;\n');
+test('notes generic identifier names without blocking', () => {
+  const violations = evaluate('src/user.ts', undefined, 'const temp = 1;\n');
   assert.deepEqual(ruleIds(violations), ['clear-names']);
-  assert.equal(violations[0]?.severity, 'warn');
+  assert.equal(violations[0]?.severity, 'hint');
 });
 
-test('warns about a banned function parameter', () => {
+test('keeps result and data as ordinary names', () => {
+  assert.deepEqual(
+    ruleIds(evaluate('src/user.ts', undefined, 'const result = 1;\nconst data = 2;\n')),
+    [],
+  );
+});
+
+test('notes a banned function parameter', () => {
   const violations = evaluate(
     'src/user.ts',
     undefined,
-    'function process(data) {\n  return data;\n}\n',
+    'function process(temp) {\n  return temp;\n}\n',
   );
   assert.equal(
     violations.some((item) => item.ruleId === 'clear-names'),
     true,
+  );
+});
+
+test('flags a focused test only inside a test file', () => {
+  const focused = [
+    'it.only("works", fn);\n',
+    'test.only("works", fn);\n',
+    'describe.only("group", fn);\n',
+    'fit("works", fn);\n',
+    'fdescribe("group", fn);\n',
+  ];
+  for (const line of focused) {
+    const violations = evaluateAddedLines(
+      languageForPath('src/a.test.ts'),
+      addedLinesWithPositions(undefined, line),
+      { testFile: true },
+    );
+    assert.deepEqual(ruleIds(violations), ['focused-tests'], line);
+    assert.equal(violations[0]?.severity, 'warn');
+  }
+
+  assert.deepEqual(
+    ruleIds(
+      evaluateAddedLines(
+        languageForPath('src/a.ts'),
+        addedLinesWithPositions(undefined, 'it.only("works", fn);\n'),
+        { testFile: false },
+      ),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    ruleIds(
+      evaluateAddedLines(
+        languageForPath('src/a.test.ts'),
+        addedLinesWithPositions(undefined, 'element.fit(viewport);\n'),
+        { testFile: true },
+      ),
+    ),
+    [],
   );
 });
 

@@ -25,7 +25,6 @@ test('Pi discovers all packaged skills with expected invocation flags', () => {
     'sideroom-grill',
     'sideroom-guidelines',
     'sideroom-improve-architecture',
-    'sideroom-persona',
     'sideroom-review',
     'sideroom-test-design',
     'sideroom-user-stories',

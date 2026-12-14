@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ASK_PROMPT_GUIDELINES } from '../ask/index.ts';
 import { TODO_PROMPT_GUIDELINES } from '../todo/index.ts';
-import { TOOL_TEXT_VOICE_NOTE, VOICE_SCOPE } from '../persona/catalog.ts';
+import { VOICE_SCOPE } from '../persona/prompt.ts';
+import { TOOL_TEXT_VOICE_NOTE } from './voice-text.ts';
 
 function occurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;

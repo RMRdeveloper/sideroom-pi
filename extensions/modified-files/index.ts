@@ -2,7 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
-import { TODO_WIDGET_REFRESH_EVENT } from '../todo/session.ts';
+import { onTodoWidgetRefreshed } from '../shared/widget-refresh.ts';
 import {
   commitModifiedFiles,
   createModifiedFilesStore,
@@ -21,9 +21,9 @@ export default function registerModifiedFiles(pi: ExtensionAPI): void {
   );
 
   registerModifiedFilesEvents(pi, store);
-  pi.events.on(TODO_WIDGET_REFRESH_EVENT, (value) => {
-    if (isWidgetContext(value)) {
-      refreshModifiedFiles(store, value);
+  onTodoWidgetRefreshed(pi, (ctx) => {
+    if (isWidgetContext(ctx)) {
+      refreshModifiedFiles(store, ctx);
     }
   });
   pi.registerShortcut(SHORTCUT, {

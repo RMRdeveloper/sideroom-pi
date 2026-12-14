@@ -11,6 +11,7 @@ export const UI_UNAVAILABLE =
 
 export const SINGLE_SELECTION_MODE = 'single';
 export const MULTIPLE_SELECTION_MODE = 'multiple';
+export const NOTE_PREFIX = 'Note: ';
 
 export type SelectionMode =
   | typeof SINGLE_SELECTION_MODE
@@ -118,6 +119,7 @@ export interface AskAnswer {
 export interface AskResult {
   readonly questions: readonly AskQuestion[];
   readonly answers: readonly AskAnswer[];
+  readonly note?: string;
   readonly cancelled: boolean;
   readonly reason?: 'rejected';
 }
@@ -351,11 +353,23 @@ export function renderOptions(question: AskQuestion): RenderOption[] {
   return options;
 }
 
-export function formatAnswerLines(
-  questions: readonly AskQuestion[],
-  answers: readonly AskAnswer[],
-): string[] {
-  return answers.map((answer) => {
+export function normalizeNote(value: string): string | undefined {
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? undefined : trimmed;
+}
+
+export interface AnswerLinesInput {
+  readonly questions: readonly AskQuestion[];
+  readonly answers: readonly AskAnswer[];
+  readonly note?: string;
+}
+
+export function formatAnswerLines({
+  questions,
+  answers,
+  note,
+}: AnswerLinesInput): string[] {
+  const lines = answers.map((answer) => {
     const question = questions.find((entry) => entry.id === answer.id);
     const questionLabel = question?.label ?? answer.id;
     if (answer.outOfScope) {
@@ -376,6 +390,11 @@ export function formatAnswerLines(
     }
     return `${questionLabel}: user selected: ${answer.label}`;
   });
+  const noteText = note === undefined ? undefined : normalizeNote(note);
+  if (noteText !== undefined) {
+    lines.push(`${NOTE_PREFIX}${noteText}`);
+  }
+  return lines;
 }
 
 function schemaErrorMessage(value: unknown): string {

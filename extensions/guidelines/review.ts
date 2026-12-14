@@ -5,18 +5,16 @@ import {
   isToolCallEventType,
   isWriteToolResult,
 } from '@earendil-works/pi-coding-agent';
-import {
-  CHECK_OUTCOME,
-  type CheckStatus,
-  readCheckStatus,
-} from '../shared/check-status.ts';
+import { addedLinesMissingFrom } from '../shared/added-lines.ts';
 import {
   DEFAULT_SIDEROOM_SETTINGS,
+  type ReviewSettings,
   type SideroomSettings,
 } from '../shared/config.ts';
 import { resolveFileToolPath } from '../shared/file-path.ts';
 import { isMissingFile } from '../shared/read-file.ts';
 import {
+  hasJevReviewedFiles,
   hasPendingJevNotes,
   isReviewNote,
   pullJevNotes,
@@ -27,12 +25,14 @@ import {
   readRulesStatus,
   type RulesStatus,
 } from '../shared/rules-status.ts';
+import { isSourcePath, isTestPath } from '../shared/source-path.ts';
 import {
   registerSettleGuard,
   SETTLE_PRIORITY,
   startsUserTurn,
   withHiddenSteer,
 } from '../shared/settle.ts';
+import { hasTestSetup } from './test-setup.ts';
 
 export const REVIEW_STEER_TYPE = 'sideroom-guidelines-review';
 
@@ -47,37 +47,60 @@ export const REVIEW_NOTES_STEER =
 
 export interface ReviewState {
   mutated: boolean;
+  mutatedCode: boolean;
   mutatedSinceReview: boolean;
+  mutatedCodeSinceReview: boolean;
+  mutatedTest: boolean;
+  addedSourceLines: number;
   steeredThisTurn: boolean;
   notesSteeredThisTurn: boolean;
   reviewPasses: number;
   readonly changedFiles: Set<string>;
+  readonly sourceFiles: Set<string>;
   notes: string[];
+}
+
+export interface ReviewSignals {
+  readonly hasActionableRuleIssues: boolean;
+  readonly hasJevNotes: boolean;
+  readonly missingTestsForNonTrivialSource: boolean;
+  readonly largeDiffWithoutJev: boolean;
 }
 
 export interface ReviewGuardOptions {
   readonly loadSettings?: () => SideroomSettings;
+  readonly hasTestSetup?: (cwd: string) => boolean;
 }
 
 export function createReviewState(): ReviewState {
   return {
     mutated: false,
+    mutatedCode: false,
     mutatedSinceReview: false,
+    mutatedCodeSinceReview: false,
+    mutatedTest: false,
+    addedSourceLines: 0,
     steeredThisTurn: false,
     notesSteeredThisTurn: false,
     reviewPasses: 0,
     changedFiles: new Set(),
+    sourceFiles: new Set(),
     notes: [],
   };
 }
 
 export function resetReviewTurn(state: ReviewState): void {
   state.mutated = false;
+  state.mutatedCode = false;
   state.mutatedSinceReview = false;
+  state.mutatedCodeSinceReview = false;
+  state.mutatedTest = false;
+  state.addedSourceLines = 0;
   state.steeredThisTurn = false;
   state.notesSteeredThisTurn = false;
   state.reviewPasses = 0;
   state.changedFiles.clear();
+  state.sourceFiles.clear();
   state.notes = [];
 }
 
@@ -86,9 +109,9 @@ export function shouldReview(
   maxPasses: number = DEFAULT_SIDEROOM_SETTINGS.review.maxPasses,
 ): boolean {
   if (!state.steeredThisTurn) {
-    return state.mutated || state.notes.length > 0;
+    return state.mutatedCode || state.notes.length > 0;
   }
-  return state.mutatedSinceReview && state.reviewPasses < maxPasses;
+  return state.mutatedCodeSinceReview && state.reviewPasses < maxPasses;
 }
 
 export function pendingReviewSteer(
@@ -99,18 +122,18 @@ export function pendingReviewSteer(
   const allNotes = [...state.notes, ...extraNotes];
   const hasNotes = allNotes.length > 0;
 
-  if (!state.steeredThisTurn && (state.mutated || hasNotes)) {
+  if (!state.steeredThisTurn && (state.mutatedCode || hasNotes)) {
     return withNotes(
-      state.mutated ? REVIEW_STEER : WORKFLOW_REVIEW_STEER,
+      state.mutatedCode ? REVIEW_STEER : WORKFLOW_REVIEW_STEER,
       allNotes,
     );
   }
-  if (state.mutatedSinceReview && state.reviewPasses < maxPasses) {
+  if (state.mutatedCodeSinceReview && state.reviewPasses < maxPasses) {
     return withNotes(REVIEW_STEER, allNotes);
   }
   if (state.steeredThisTurn && !state.notesSteeredThisTurn && hasNotes) {
     return withNotes(
-      state.mutated ? REVIEW_NOTES_STEER : WORKFLOW_REVIEW_STEER,
+      state.mutatedCode ? REVIEW_NOTES_STEER : WORKFLOW_REVIEW_STEER,
       allNotes,
     );
   }
@@ -129,28 +152,183 @@ export function markReviewSteered(
   }
   state.steeredThisTurn = true;
   state.mutatedSinceReview = false;
+  state.mutatedCodeSinceReview = false;
+  state.mutatedTest = false;
+  state.addedSourceLines = 0;
   state.changedFiles.clear();
+  state.sourceFiles.clear();
   state.notes = [];
+}
+
+export function collectReviewSignals({
+  state,
+  hasTests = false,
+  rulesStatus,
+  hasJevNotes,
+  semanticReviewed = false,
+  settings,
+}: {
+  readonly state: ReviewState;
+  readonly hasTests?: boolean;
+  readonly rulesStatus: RulesStatus | undefined;
+  readonly hasJevNotes: boolean;
+  readonly semanticReviewed?: boolean;
+  readonly settings: ReviewSettings;
+}): ReviewSignals {
+  const hasActionableRuleIssues =
+    (rulesStatus?.degradedRules.length ?? 0) > 0 ||
+    (rulesStatus?.openNotes.length ?? 0) > 0;
+  const missingTestsForNonTrivialSource =
+    settings.nonTrivialSourceLines > 0 &&
+    state.sourceFiles.size > 0 &&
+    !state.mutatedTest &&
+    state.addedSourceLines >= settings.nonTrivialSourceLines &&
+    hasTests;
+  const exceedsFileLimit =
+    settings.unreviewedDiffFiles > 0 &&
+    state.sourceFiles.size >= settings.unreviewedDiffFiles;
+  const exceedsLineLimit =
+    settings.unreviewedDiffLines > 0 &&
+    state.addedSourceLines >= settings.unreviewedDiffLines;
+  const largeDiffWithoutJev =
+    !hasJevNotes &&
+    !semanticReviewed &&
+    (exceedsFileLimit || exceedsLineLimit);
+
+  return {
+    hasActionableRuleIssues,
+    hasJevNotes,
+    missingTestsForNonTrivialSource,
+    largeDiffWithoutJev,
+  };
+}
+
+export function shouldFireCodeReview(
+  signals: ReviewSignals,
+  settings: ReviewSettings,
+): boolean {
+  if (!settings.skipWhenVerified) {
+    return true;
+  }
+  return (
+    signals.hasActionableRuleIssues ||
+    signals.hasJevNotes ||
+    signals.missingTestsForNonTrivialSource ||
+    signals.largeDiffWithoutJev
+  );
 }
 
 function withNotes(lead: string, notes: readonly string[]): string {
   return [lead, ...notes].join('\n\n');
 }
 
-function sameAsExistingFile(
-  cwd: string,
+interface ReviewDecision {
+  readonly steer: string;
+  readonly isCodeReview: boolean;
+}
+
+function reviewDecision({
+  state,
+  settings,
+  notes,
+  hasTests,
+  rulesStatus,
+  semanticReviewed,
+}: {
+  readonly state: ReviewState;
+  readonly settings: SideroomSettings;
+  readonly notes: readonly string[];
+  readonly hasTests: boolean;
+  readonly rulesStatus: RulesStatus | undefined;
+  readonly semanticReviewed: boolean;
+}): ReviewDecision | undefined {
+  const steer = pendingReviewSteer(state, settings.review.maxPasses, notes);
+  if (steer === undefined) {
+    return undefined;
+  }
+  const isCodeReview = state.steeredThisTurn
+    ? state.mutatedCodeSinceReview
+    : state.mutatedCode;
+  if (!isCodeReview) {
+    return { steer, isCodeReview };
+  }
+  const signals = collectReviewSignals({
+    state,
+    hasTests,
+    rulesStatus,
+    hasJevNotes: state.notes.length > 0 || notes.length > 0,
+    semanticReviewed,
+    settings: settings.review,
+  });
+  if (!shouldFireCodeReview(signals, settings.review)) {
+    return undefined;
+  }
+  return { steer, isCodeReview };
+}
+
+function recordMutation(
+  state: ReviewState,
   path: string,
-  content: string,
-): boolean {
+  addedLines: number,
+): void {
+  state.mutated = true;
+  state.mutatedSinceReview = true;
+  if (path.trim().length > 0) {
+    state.changedFiles.add(path);
+  }
+  if (isTestPath(path)) {
+    state.mutatedCode = true;
+    state.mutatedCodeSinceReview = true;
+    state.mutatedTest = true;
+    return;
+  }
+  if (!isSourcePath(path)) {
+    return;
+  }
+  state.mutatedCode = true;
+  state.mutatedCodeSinceReview = true;
+  state.sourceFiles.add(path);
+  state.addedSourceLines += addedLines;
+}
+
+function countEditLines(
+  edits: unknown,
+): number {
+  if (!Array.isArray(edits)) {
+    return 0;
+  }
+  let total = 0;
+  for (const edit of edits) {
+    if (
+      typeof edit !== 'object' ||
+      edit === null ||
+      !('oldText' in edit) ||
+      !('newText' in edit)
+    ) {
+      continue;
+    }
+    const { oldText, newText } = edit as {
+      readonly oldText: unknown;
+      readonly newText: unknown;
+    };
+    if (typeof oldText !== 'string' || typeof newText !== 'string') {
+      continue;
+    }
+    total += addedLinesMissingFrom(oldText, newText).length;
+  }
+  return total;
+}
+
+function readExisting(cwd: string, path: string): string | undefined {
   const absolute = resolveFileToolPath(cwd, path);
   if (absolute === undefined) {
-    return false;
+    return undefined;
   }
   try {
-    return readFileSync(absolute, 'utf8') === content;
+    return readFileSync(absolute, 'utf8');
   } catch (error) {
     if (isMissingFile(error)) {
-      return false;
+      return undefined;
     }
     throw error;
   }
@@ -163,6 +341,7 @@ export function registerReviewGuard(
 ): void {
   const readSettings =
     options.loadSettings ?? (() => DEFAULT_SIDEROOM_SETTINGS);
+  const detectTestSetup = options.hasTestSetup ?? hasTestSetup;
 
   pi.on('input', (event) => {
     if (!startsUserTurn(event)) {
@@ -173,20 +352,27 @@ export function registerReviewGuard(
 
   const identicalWrites = new Set<string>();
   const mutationPaths = new Map<string, string>();
+  const addedLineCounts = new Map<string, number>();
 
   pi.on('tool_call', (event, ctx) => {
     if (isToolCallEventType('edit', event)) {
       mutationPaths.set(event.toolCallId, event.input.path);
+      addedLineCounts.set(event.toolCallId, countEditLines(event.input.edits));
       return;
     }
     if (!isToolCallEventType('write', event)) {
       return;
     }
     mutationPaths.set(event.toolCallId, event.input.path);
-    if (
-      ctx !== undefined &&
-      sameAsExistingFile(ctx.cwd, event.input.path, event.input.content)
-    ) {
+    const previous =
+      ctx === undefined ? undefined : readExisting(ctx.cwd, event.input.path);
+    const content =
+      typeof event.input.content === 'string' ? event.input.content : '';
+    addedLineCounts.set(
+      event.toolCallId,
+      addedLinesMissingFrom(previous, content).length,
+    );
+    if (previous === content) {
       identicalWrites.add(event.toolCallId);
     }
   });
@@ -194,6 +380,8 @@ export function registerReviewGuard(
   pi.on('tool_result', (event) => {
     const recordedPath = mutationPaths.get(event.toolCallId);
     mutationPaths.delete(event.toolCallId);
+    const addedLines = addedLineCounts.get(event.toolCallId) ?? 0;
+    addedLineCounts.delete(event.toolCallId);
     if (event.isError) {
       identicalWrites.delete(event.toolCallId);
       return;
@@ -204,14 +392,15 @@ export function registerReviewGuard(
     if (identicalWrites.delete(event.toolCallId)) {
       return;
     }
-    state.mutated = true;
-    state.mutatedSinceReview = true;
     const inputPath =
       typeof event.input?.path === 'string' ? event.input.path : undefined;
     const targetPath = recordedPath ?? inputPath;
-    if (targetPath !== undefined && targetPath.trim().length > 0) {
-      state.changedFiles.add(targetPath);
+    if (targetPath === undefined) {
+      state.mutated = true;
+      state.mutatedSinceReview = true;
+      return;
     }
+    recordMutation(state, targetPath, addedLines);
   });
 
   pi.events.on(REVIEW_NOTE_EVENT, (payload) => {
@@ -222,12 +411,23 @@ export function registerReviewGuard(
 
   registerSettleGuard(pi, {
     priority: SETTLE_PRIORITY.review,
-    pending: () => {
+    pending: (ctx) => {
       const settings = readSettings();
       const extraNotes = hasPendingJevNotes(pi) ? ['pending'] : [];
+      const semanticReviewed = hasJevReviewedFiles(
+        pi,
+        [...state.sourceFiles],
+        ctx.cwd,
+      );
       return (
-        pendingReviewSteer(state, settings.review.maxPasses, extraNotes) !==
-        undefined
+        reviewDecision({
+          state,
+          settings,
+          notes: extraNotes,
+          hasTests: detectTestSetup(ctx.cwd),
+          rulesStatus: readRulesStatus(pi),
+          semanticReviewed,
+        }) !== undefined
       );
     },
     handle: (event, ctx) => {
@@ -237,75 +437,80 @@ export function registerReviewGuard(
         jevBatch?.text !== undefined && jevBatch.text.length > 0
           ? [jevBatch.text]
           : [];
-      const steer = pendingReviewSteer(
-        state,
-        settings.review.maxPasses,
-        jevNotes,
-      );
-      if (steer === undefined) {
-        return;
-      }
-      const isCodeReview = !state.steeredThisTurn
-        ? state.mutated
-        : state.mutatedSinceReview;
-      const changedFiles = [...state.changedFiles];
-      const check = readCheckStatus(pi, ctx);
+      const hasTests = detectTestSetup(ctx.cwd);
       const rulesStatus = readRulesStatus(pi);
-      const hasRulesIssues =
-        (rulesStatus?.degradedRules.length ?? 0) > 0 ||
-        (rulesStatus?.openNotes.length ?? 0) > 0;
-      const hasAnyNotes = state.notes.length > 0 || jevNotes.length > 0;
+      const semanticReviewed = hasJevReviewedFiles(
+        pi,
+        [...state.sourceFiles],
+        ctx.cwd,
+      );
+      const signals = collectReviewSignals({
+        state,
+        hasTests,
+        rulesStatus,
+        hasJevNotes: state.notes.length > 0 || jevNotes.length > 0,
+        semanticReviewed,
+        settings: settings.review,
+      });
+      const decision = reviewDecision({
+        state,
+        settings,
+        notes: jevNotes,
+        hasTests,
+        rulesStatus,
+        semanticReviewed,
+      });
+      const details =
+        decision?.isCodeReview === true
+          ? formatReviewDetails({
+            files: [...state.changedFiles],
+            rulesStatus,
+            signals,
+          })
+          : '';
 
-      markReviewSteered(state, { countPass: isCodeReview });
-
-      if (
-        settings.review.skipWhenVerified &&
-        isCodeReview &&
-        check?.green === true &&
-        check.command !== undefined &&
-        !hasAnyNotes &&
-        !hasRulesIssues
-      ) {
+      if (decision === undefined) {
         return;
       }
+
+      markReviewSteered(state, {
+        countPass: decision.isCodeReview,
+      });
 
       jevBatch?.confirmDelivered();
-      const details = isCodeReview
-        ? formatReviewDetails({
-          files: changedFiles,
-          rulesStatus,
-        })
-        : '';
       return withHiddenSteer({
         event,
         customType: REVIEW_STEER_TYPE,
-        content: `${steer}${details}${formatCheckNote(check)}`,
+        content: `${decision.steer}${details}`,
       });
     },
   });
 }
 
-export function formatCheckNote(check: CheckStatus | undefined): string {
-  if (check?.green === true && check.command !== undefined) {
-    return `\n\nThe detected project check \`${check.command}\` passed after the latest successful file mutation in this user turn. Reuse that result if this review changes no files; rerun it after any further mutation.`;
-  }
-  if (check?.outcome === CHECK_OUTCOME.failed && check.command !== undefined) {
-    return `\n\nLast check failed: \`${check.command}\`. Fix the failure and rerun it before finishing.`;
-  }
-  if (check?.outcome === CHECK_OUTCOME.unknown) {
-    return '\n\nThe project check could not be detected, so this review has no pass to reuse. Run the project check yourself if you can tell which command it is.';
-  }
-  return '';
-}
-
 function formatReviewDetails({
   files,
   rulesStatus,
+  signals,
 }: {
   readonly files: readonly string[];
   readonly rulesStatus: RulesStatus | undefined;
+  readonly signals: ReviewSignals;
 }): string {
-  return `${formatFilesBlock(files)}${formatOpenNotesBlock(rulesStatus?.openNotes)}${formatDegradedBlock(rulesStatus?.degradedRules)}`;
+  return `${formatFilesBlock(files)}${formatOpenNotesBlock(rulesStatus?.openNotes)}${formatDegradedBlock(rulesStatus?.degradedRules)}${formatMissingTestsBlock(signals)}${formatLargeDiffBlock(signals)}`;
+}
+
+function formatMissingTestsBlock(signals: ReviewSignals): string {
+  if (!signals.missingTestsForNonTrivialSource) {
+    return '';
+  }
+  return '\n\nThis run added a non-trivial amount of source code and changed no test file. Check whether the existing tests cover the new behavior, and add or update a test where they do not.';
+}
+
+function formatLargeDiffBlock(signals: ReviewSignals): string {
+  if (!signals.largeDiffWithoutJev) {
+    return '';
+  }
+  return '\n\nThis run changed several source files or many lines without a semantic review. Focus on contracts, error handling and decomposition by intent (rule 20), and do not restructure code that this run did not change.';
 }
 
 function formatFilesBlock(files: readonly string[]): string {

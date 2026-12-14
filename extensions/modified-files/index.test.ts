@@ -6,7 +6,7 @@ import type {
   ExtensionContext,
   Theme,
 } from '@earendil-works/pi-coding-agent';
-import { TODO_WIDGET_REFRESH_EVENT } from '../todo/session.ts';
+import { TODO_WIDGET_REFRESH_EVENT } from '../shared/widget-refresh.ts';
 import registerModifiedFiles from './index.ts';
 
 test('registers the shortcut and reapplies the files widget after TODO refreshes', () => {

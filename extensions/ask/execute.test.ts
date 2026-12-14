@@ -116,3 +116,29 @@ test('returns formatted answers from one completed batch', async () => {
     'Scope: user selected: 1. Pilot with one team',
   );
 });
+
+test('carries the note the user wrote with the answers', async () => {
+  const captured: AskResult = {
+    questions: [],
+    answers: [
+      {
+        id: 'scope',
+        value: 'pilot',
+        label: 'Pilot with one team',
+        wasCustom: false,
+        outOfScope: false,
+        index: 1,
+      },
+    ],
+    note: 'Only one team is ready this quarter',
+    cancelled: false,
+  };
+
+  const result = await executeAsk(sampleParams, context('tui', captured));
+
+  assert.equal(result.details.note, 'Only one team is ready this quarter');
+  assert.equal(
+    result.content[0]?.text,
+    'Scope: user selected: 1. Pilot with one team\nNote: Only one team is ready this quarter',
+  );
+});

@@ -21,8 +21,10 @@ completed, verified deliveries count; the acknowledgement authorizes nothing
 new. It never reads or writes the target file.
 
 The tool requires Pi 1.2.0 or later and uses `model-only` exposure: nested
-callers cannot load documents and discard them before the agent sees them.
-The guard records a load only on a successful `tool_execution_end` whose text
+callers cannot load documents and discard them before the agent sees them. It
+declares `executionMode: 'parallel'`, so a first-turn batch can load the guides
+while it reads the files. The guard records a load only on a successful
+`tool_execution_end` whose text
 exactly matches every document returned by that execution, after all
 `tool_execution_end`. A direct `read` counts only after that same final
 delivery: canonical path, complete file text, no nested caller, and no error or
@@ -30,8 +32,9 @@ truncation. A `tool_result` alone does not authorize. Failed, cancelled, changed
 or partial results do not authorize any document from that call. An in-memory
 receipt is consumed on delivery and discarded on reset; no state is written to
 the target repository. Full packaged `read` calls remain supported and can be
-combined with tool loads. Reuse loaded guides in the same run, loading any
-additional language as needed. Reload after a new run or compaction.
+combined with tool loads. Reuse loaded guides across the session, loading any
+additional language as needed; reload after compaction, a branch change, or a
+new session.
 
 ## Reminder
 
@@ -52,6 +55,9 @@ into the prompt.
 
 ## Read gate
 
+- Only targets with a language guide are gated. Extensions outside the language
+  map (Markdown, JSON, YAML, TOML, text and similar) never require a guide, so a
+  documentation or configuration edit costs no loading turn.
 - A read counts only when it succeeds, is **not** truncated, and uses **no**
   `offset` or `limit`. Same-named files elsewhere do not count.
 - Paths are canonicalized (`~`, leading `@`, relative to `cwd`, `realpath`) so
@@ -60,11 +66,13 @@ into the prompt.
   reason listing the required paths until they have been read.
 - Either `sideroom_guidelines` or `read` can satisfy the gate. If both are
   inactive, the block asks the agent to enable one.
-- Loaded documents and pending tool receipts reset on `session_start` and
-  `session_compact` (a summary may drop the guides from context mid-run). On
-  `before_agent_start`, optional `guidelines.ttlTurns` in
-  `getAgentDir()/sideroom.json` controls how many runs loaded documents stay
-  warm (default `1`, matching per-run reset).
+- Loaded documents and pending tool receipts reset on `session_start`,
+  `session_compact` (a summary may drop the guides from context mid-run), and
+  `session_tree` (another branch of the session). Elsewhere only the per-call
+  receipts are dropped: by default (`guidelines.ttlTurns: 0`) a loaded document
+  stays valid for the whole session, because a guide already in the history is
+  still in context. A positive `guidelines.ttlTurns` in
+  `getAgentDir()/sideroom.json` restores expiry by number of runs instead.
 
 ## Language map
 
@@ -91,12 +99,9 @@ requested implementation, then review only the changes introduced by this run
 against the loaded language guide. It fixes demonstrated violations caused by
 the change, preserves required behavior, and avoids unrelated refactors. The
 agent reuses successful relevant checks performed after the latest mutation
-and runs only missing, failed or stale checks. The done observer shares its actual
-green status, detected command, and outcome through `sideroom:check-status`.
-Only a green result is a pass to reuse. An unknown detection is not a pass.
-After a corrective edit, earlier checks are stale again. Done never forces a continuation
-to run checks. If the
-guide has left context, the steer asks for a fresh full read.
+and runs only missing, failed or stale checks. After a corrective edit, earlier
+checks are stale again. If the guide has left context, the steer asks for a
+fresh full read.
 
 The steer explicitly includes rule 20, Decomposition by intent (structural):
 extract coherent operations when names and contracts make the caller's flow
@@ -109,12 +114,26 @@ check. This criterion applies only to changes introduced by the run.
 - Bounded passes per turn: after the first review fires, a corrective edit
   re-arms the review up to `review.maxPasses` (default `2`, configurable in
   `getAgentDir()/sideroom.json`). Each code review steer lists the files changed
-  in that pass, surfaces any failed check (`Last check failed: ...`), lists
-  unresolved mechanical notes and rules degraded by the circuit breaker from
-  `sideroom:rules-status`, and carries Jev notes pulled via `pullJevNotes`.
-- Optional verified skip: when `review.skipWhenVerified` is `true` in
-  `sideroom.json`, the detected check is green, and there are no open Jev notes,
-  unresolved mechanical notes, or degraded rules, the review steer is skipped.
+  in that pass, lists unresolved mechanical notes and rules degraded by the
+  circuit breaker from `sideroom:rules-status`, and carries Jev notes pulled via
+  `pullJevNotes`.
+- Signal-driven default: with `review.skipWhenVerified` at its default `true`,
+  a code review fires only when at least one signal is present.
+  - An actionable mechanical note or a degraded rule is open.
+  - A semantic note is waiting.
+  - The run added at least `review.nonTrivialSourceLines` (default `15`) lines
+    of source code, changed no test file, and `hasTestSetup(ctx.cwd)` finds a
+    project test setup.
+  - The run changed at least `review.unreviewedDiffFiles` (default `3`) source
+    files or `review.unreviewedDiffLines` (default `80`) source lines with no
+    semantic review.
+
+  A clean run without any of these signals therefore ends without another turn.
+  Setting `skipWhenVerified: false` restores one review for every code change.
+- Documentation and configuration edits alone never arm a code review. A
+  semantic note about the questionnaire or the board still does.
+- Pass 2 needs a new signal. If the corrective edits clear open warnings and add
+  no new signal, the run closes instead of reviewing again by inertia.
 - Successful mutations or semantic notes arm the review; a failed `write`/`edit`
   alone does not. Notes without code changes use an evidence-based question/task
   review, respect user answers, and require checks only if code changes.
@@ -178,15 +197,17 @@ mechanically blocked.
 | --- | --- |
 | `extensions/guidelines/index.ts` | Registers the tool, guard, reminder injection/reset events, and review guard. |
 | `extensions/guidelines/execute.ts` | Loads complete packaged documents without changing guard state. |
-| `extensions/guidelines/guard.ts` | Tracks reads and complete tool deliveries, canonicalizes paths, and blocks mutations. |
+| `extensions/guidelines/guard.ts` | Tracks reads and complete tool deliveries, canonicalizes paths, and blocks mutations to gated targets. |
 | `extensions/guidelines/catalog.ts` | Package-rooted skill and language-guide paths and shared language selection. |
 | `extensions/guidelines/prompt.ts` | Builds and idempotently appends the reminder. |
 | `extensions/guidelines/review.ts` | Arms the review steer on successful mutations, fires it once per turn, and carries Jev's notes. |
+| `extensions/guidelines/test-setup.ts` | Detects whether the working directory defines a project test setup. |
 
 ## Tests
 
 `index.test.ts` covers blocking, accepted reads, truncation, compaction reset,
-and the inactive-read-tool case. `execute.test.ts` checks exact full contents,
+branch-change reset, the documentation exemption, guides that stay loaded across
+prompts, and the inactive-read-tool case. `execute.test.ts` checks exact full contents,
 every supported extension, unsupported targets, and document-loading failures.
 `tool.test.ts` exercises the registered tool through delivery, partial or failed
 results, cancellation, mixed `read` and tool loads, reuse, and all state resets.
@@ -196,4 +217,8 @@ abort and error outcomes, a pending user message, kept entries from earlier
 handlers, input typed during a run, interactive vs. extension input resets,
 `session_start` clearing, independence from `before_agent_start`, notes carried
 in the review, the single late-note follow-up, notes kept across a yield,
-malformed notes, and stale notes dropped on a new prompt.
+malformed notes, and stale notes dropped on a new prompt. It also covers the
+signal decision: a clean verified run, a non-trivial source change without
+tests, a wide change without semantic notes, and a second pass that needs a new
+signal to fire. `test-setup.test.ts` covers project test-setup detection across
+ecosystems and malformed manifests.
