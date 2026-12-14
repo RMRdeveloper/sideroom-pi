@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { RULE_SEVERITY } from '../rules/catalog.ts';
 import {
   addedLinesForEdit,
   addedLinesForWrite,
@@ -86,7 +85,10 @@ test('reviews decomposition from local bodies without requiring multiple callers
   assert.match(question.criteria.false, /coupled steps belong together/);
   assert.match(question.criteria.false, /evidence is insufficient/);
   assert.deepEqual(request.state, state);
-  assert.equal(Object.hasOwn(RULE_SEVERITY, 'decomposition-by-intent'), false);
+  assert.equal(
+    JEV_RULES.some(({ id }) => id === 'decomposition-by-intent'),
+    true,
+  );
 });
 
 test('applies the existing cutoff and asked-question filter to decomposition notes', () => {
@@ -408,12 +410,14 @@ test('formats batched advisory notes with model and framing', () => {
       ruleId: 'guard-clauses',
       probability: 0.94,
       model: 'jev-1.13.0',
+      dependencies: [],
     },
     {
       path: 'src/b.ts',
       ruleId: 'fail-fast',
       probability: 0.82,
       model: 'jev-1.13.0',
+      dependencies: [],
     },
   ]);
   assert.match(rendered, /model jev-1\.13\.0, advisory, never a gate/);

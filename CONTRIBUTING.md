@@ -79,6 +79,7 @@ headless runs fail fast by design.
 | `npm run mutation` | Mutation testing with Stryker over `extensions/`. Slow; see [Mutation testing](#mutation-testing). |
 | `npm run preview` | Rebuilds `media/preview.png` and `media/preview.mp4`. Needs ffmpeg; maintainer tool. |
 | `npm run cache:report` | Reads this project's Pi session files and prints prompt-cache totals. Maintainer tool. |
+| `npm run turn:report` | Reads Pi session files and prints model calls per prompt, guide and rule overhead, review continuations, and check-command shapes. Maintainer tool. |
 | `npm run changeset` | Creates a changeset (see [Changesets](#changesets)). |
 | `npm run changeset:status` | Shows which packages and bumps the pending changesets produce. |
 
@@ -171,8 +172,6 @@ These are not style preferences; a change that breaks one is rejected.
   `sideroom_guidelines` or full packaged `read` calls.
 - `sideroom_rules` checks only the lines a mutation adds, and a repeatedly
   firing block degrades to a warning instead of dead-locking the agent.
-- `sideroom_done` observes check results for review without blocking or requesting
-  continuation. Coverage notices only join another necessary continuation.
 - An end-of-run steer is a hidden `custom_message` entry appended on
   `agent_before_settle` with `continue: true`, never a `sendMessage` on
   `agent_settled`. It is skipped when the run did not complete or a user message

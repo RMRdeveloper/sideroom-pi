@@ -1,4 +1,3 @@
-
 const MESSAGE_ENTRY = 'message';
 const USER_ROLE = 'user';
 const ASSISTANT_ROLE = 'assistant';
@@ -16,7 +15,6 @@ export function parseSessionLines(lines) {
     try {
       entries.push(JSON.parse(line));
     } catch {
-
       skippedLines += 1;
     }
   }
@@ -31,9 +29,22 @@ export function hitRateOf(input, cacheRead, cacheWrite) {
   return Math.round((100 * cacheRead) / promptTokens);
 }
 
+export function medianOf(values) {
+  if (values.length === 0) {
+    return 0;
+  }
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[middle];
+  }
+  return Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+}
+
 function summarizeEntries(entries) {
   const calls = [];
   let opensTurn = false;
+  let turnIndex = 0;
   let turnMovedBoard = false;
   let previousTurnMovedBoard = false;
   let boardFingerprint = EMPTY_BOARD_FINGERPRINT;
@@ -47,6 +58,7 @@ function summarizeEntries(entries) {
       previousTurnMovedBoard = turnMovedBoard;
       turnMovedBoard = false;
       opensTurn = true;
+      turnIndex += 1;
       continue;
     }
     if (message?.role === TOOL_RESULT_ROLE) {
@@ -77,6 +89,7 @@ function summarizeEntries(entries) {
       cacheRead: message.usage.cacheRead ?? 0,
       cacheWrite: message.usage.cacheWrite ?? 0,
       opensTurn,
+      firstTurn: turnIndex === 1,
       previousTurnMovedBoard,
     });
     opensTurn = false;
@@ -87,8 +100,9 @@ function summarizeEntries(entries) {
 
 function summarizeCalls(calls) {
   const openings = {
-    updatedBoard: { count: 0, totalRecomputed: 0 },
-    untouchedBoard: { count: 0, totalRecomputed: 0 },
+    coldStart: createGroup(),
+    updatedBoard: createGroup(),
+    untouchedBoard: createGroup(),
   };
   let input = 0;
   let cacheRead = 0;
@@ -101,11 +115,15 @@ function summarizeCalls(calls) {
     if (!call.opensTurn) {
       continue;
     }
-    const group = call.previousTurnMovedBoard
-      ? openings.updatedBoard
-      : openings.untouchedBoard;
+    const group = call.firstTurn
+      ? openings.coldStart
+      : call.previousTurnMovedBoard
+        ? openings.updatedBoard
+        : openings.untouchedBoard;
+    const recomputed = call.input + call.cacheWrite;
     group.count += 1;
-    group.totalRecomputed += call.input + call.cacheWrite;
+    group.totalRecomputed += recomputed;
+    group.values.push(recomputed);
   }
 
   return {
@@ -115,10 +133,15 @@ function summarizeCalls(calls) {
     cacheWrite,
     hitRate: hitRateOf(input, cacheRead, cacheWrite),
     openings: {
+      coldStart: closeGroup(openings.coldStart),
       updatedBoard: closeGroup(openings.updatedBoard),
       untouchedBoard: closeGroup(openings.untouchedBoard),
     },
   };
+}
+
+function createGroup() {
+  return { count: 0, totalRecomputed: 0, values: [] };
 }
 
 function fingerprintBoardItems(items) {
@@ -134,5 +157,7 @@ function closeGroup(group) {
     totalRecomputed: group.totalRecomputed,
     averageRecomputed:
       group.count === 0 ? 0 : Math.round(group.totalRecomputed / group.count),
+    medianRecomputed: medianOf(group.values),
+    values: group.values,
   };
 }

@@ -10,11 +10,11 @@ const registry = {} as ExtensionContext['modelRegistry'];
 
 test('creates a separate agent with only restricted research tools', async () => {
   const agent = await createResearchAgent({ cwd: process.cwd(), model, modelRegistry: registry });
-  assert.deepEqual(agent.state.tools.map((tool) => tool.name), ['research_list', 'research_read', 'research_search', 'research_git']);
+  assert.deepEqual(agent.state.tools.map((tool) => tool.name), ['research_list', 'research_read', 'research_search', 'research_grep', 'research_git']);
   assert.equal(agent.state.model, model);
   assert.equal(agent.state.thinkingLevel, 'off');
-  assert.equal(agent.toolExecution, 'sequential');
-  assert.equal(agent.state.systemPrompt.split('\n').length, 10);
+  assert.equal(agent.toolExecution, 'parallel');
+  assert.equal(agent.state.systemPrompt.split('\n').length, 9);
   assert.ok(agent.state.systemPrompt.includes(`Working directory: ${JSON.stringify(process.cwd())}`));
   assert.equal(agent.state.messages.some((message) => message.role === 'user'), false);
   for (const instruction of [
@@ -25,12 +25,11 @@ test('creates a separate agent with only restricted research tools', async () =>
     'Give file references',
     'End with one JSON object',
     'Web access is unavailable',
-    'single JSON object',
-    'no markdown fence',
     'A search without results does not prove absence',
   ]) {
     assert.match(agent.state.systemPrompt, new RegExp(instruction, 'u'));
   }
+  assert.doesNotMatch(agent.state.systemPrompt, /^When calling tools/mu);
   for (const tool of agent.state.tools) {
     assert.ok(tool.label);
     assert.ok(tool.description);
@@ -48,6 +47,11 @@ test('creates a separate agent with only restricted research tools', async () =>
   const search = agent.state.tools.find((tool) => tool.name === 'research_search');
   assert.ok(search);
   assert.deepEqual(search.parameters.required, ['paths', 'text']);
+  const grep = agent.state.tools.find((tool) => tool.name === 'research_grep');
+  assert.ok(grep);
+  assert.deepEqual(grep.parameters.required, ['path', 'text']);
+  const found = await grep.execute('test', { path: 'extensions/research', text: 'createResearchAgent' });
+  assert.match(found.content[0]?.type === 'text' ? found.content[0].text : '', /agent\.ts/u);
   const git = agent.state.tools.find((tool) => tool.name === 'research_git');
   assert.ok(git);
   assert.deepEqual(git.parameters.required, ['operation', 'path']);

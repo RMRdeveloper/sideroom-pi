@@ -10,7 +10,6 @@ import type {
 const COMPLETED_OUTCOME = 'completed';
 const CUSTOM_MESSAGE_ENTRY = 'custom_message';
 const SETTLE_PRIORITY_EVENT = 'sideroom:settle-priority';
-const SETTLE_SUPPLEMENT_EVENT = 'sideroom:settle-supplement';
 const SETTLE_WAIT_EVENT = 'sideroom:settle-wait';
 
 interface SettleWaitRequest {
@@ -39,30 +38,7 @@ async function waitForSettle(pi: ExtensionAPI, ctx: ExtensionContext): Promise<v
   await Promise.all(request.waits);
 }
 
-export const SETTLE_PRIORITY = { review: 0, persona: 1 } as const;
-
-interface SettleSupplement {
-  readonly customType: string;
-  readonly content: string;
-}
-
-interface SettleSupplementRequest {
-  readonly ctx: ExtensionContext;
-  readonly messages: SettleSupplement[];
-}
-
-export function registerSettleSupplement(
-  pi: ExtensionAPI,
-  prepare: (ctx: ExtensionContext) => SettleSupplement | undefined,
-): void {
-  pi.events.on(SETTLE_SUPPLEMENT_EVENT, (payload) => {
-    const request = payload as SettleSupplementRequest;
-    const message = prepare(request.ctx);
-    if (message !== undefined) {
-      request.messages.push(message);
-    }
-  });
-}
+export const SETTLE_PRIORITY = { review: 0 } as const;
 
 interface SettlePriorityRequest {
   readonly ctx: ExtensionContext;
@@ -121,26 +97,7 @@ export function registerSettleGuard(
     if ([...request.priorities].some((priority) => priority < guard.priority)) {
       return;
     }
-    const continuation = guard.handle(event, ctx);
-    if (!continuation?.continue) {
-      return continuation;
-    }
-    const supplements: SettleSupplementRequest = { ctx, messages: [] };
-    pi.events.emit(SETTLE_SUPPLEMENT_EVENT, supplements);
-    return {
-      ...continuation,
-      entries: [
-        ...(continuation.entries ?? event.entries),
-        ...supplements.messages.map(
-          (message) =>
-            ({
-              type: CUSTOM_MESSAGE_ENTRY,
-              ...message,
-              display: false,
-            }) as const,
-        ),
-      ],
-    };
+    return guard.handle(event, ctx);
   });
 }
 

@@ -1,7 +1,6 @@
 ---
 name: sideroom-improve-architecture
-description: Scan a codebase for deepening opportunities and present them as candidates. Use when the codebase itself resists change.
-whenToUse: User-invoked audit when a codebase resists change and needs a prioritized list of deepening candidates before designing any interface. Do not use when the target module is already chosen (use sideroom-codebase-design).
+description: "User-invoked audit scanning a codebase for deepening opportunities and growth constraints as prioritized candidates. Use when the codebase resists change; not when the target module is already chosen (use sideroom-codebase-design)."
 disable-model-invocation: true
 license: MIT
 metadata:

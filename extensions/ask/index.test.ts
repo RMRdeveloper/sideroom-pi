@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import registerAsk, { ASK_PROMPT_GUIDELINES } from './index.ts';
-import { TOOL_NAME } from './model.ts';
+import { type AskResult, TOOL_NAME } from './model.ts';
 
 test('registers sideroom_ask as a sequential parent-agent tool', () => {
   const tools: Array<{
@@ -49,6 +49,8 @@ test('registers sideroom_ask as a sequential parent-agent tool', () => {
   assert.match(guidelines, /growth for known needs over initial speed/);
   assert.match(guidelines, /ask for them first through sideroom_ask/);
   assert.match(guidelines, /not an unsupported solution/);
+  assert.match(guidelines, /free note from the user/);
+  assert.match(guidelines, /as part of the answer/);
   assert.equal(guidelines.length <= 1750, true);
 });
 
@@ -80,6 +82,56 @@ test('keeps the grill decision classification self-contained', () => {
   assert.match(skill, /maintainability and room for known growth/);
   assert.match(skill, /cheapest\s+first build/);
   assert.match(skill, /preliminary round/);
+});
+
+test('renders the note under the answers', () => {
+  const tools: Array<Record<string, unknown>> = [];
+  registerAsk({
+    registerTool: (tool) => {
+      tools.push(tool as unknown as Record<string, unknown>);
+    },
+  } as Pick<ExtensionAPI, 'registerTool'> as ExtensionAPI);
+  type AskResultRenderer = (
+    result: unknown,
+    options: unknown,
+    theme: unknown,
+    context: unknown,
+  ) => { render(width: number): string[] };
+  const renderResult = tools[0]?.renderResult as
+    AskResultRenderer | undefined;
+  assert.ok(renderResult);
+
+  const theme = {
+    fg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+  };
+  const details: AskResult = {
+    questions: [],
+    answers: [
+      {
+        id: 'scope',
+        value: 'pilot',
+        label: 'Pilot with one team',
+        wasCustom: false,
+        outOfScope: false,
+        index: 1,
+      },
+    ],
+    note: 'Only one team is ready',
+    cancelled: false,
+  };
+
+  const output = renderResult(
+    { content: [{ type: 'text', text: '' }], details },
+    {},
+    theme,
+    {},
+  )
+    .render(120)
+    .join('\n');
+
+  assert.match(output, /scope: 1\. Pilot with one team/u);
+  assert.match(output, /Note: Only one team is ready/u);
 });
 
 test('prepares stringified questions before execute sees native arrays', () => {

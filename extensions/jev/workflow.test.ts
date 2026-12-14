@@ -81,25 +81,21 @@ test('asks about new completions only with evidence, once per unchanged completi
       [],
     ),
   );
-  evidence.checks = 'failed';
   const request = buildBoardReview({ items: completed, evidence });
   assert.ok(request && requestFitsBudget(request));
-  assert.match(JSON.stringify(request.state), /failed/);
   assert.equal(buildBoardReview({ items: completed, evidence }), undefined);
   buildBoardReview({ items: [], evidence });
   assert.ok(buildBoardReview({ items: completed, evidence }));
 });
 
-test('bounds evidence, invalidates green checks, and omits whole oversized snapshots', () => {
+test('bounds evidence and omits whole oversized snapshots', () => {
   const evidence = createWorkflowEvidence();
   for (let index = 0; index < 6; index += 1) {
-    evidence.checks = 'passed';
     recordFileEvidence(
       evidence,
       buildFileState(`src/file${index}.ts`, 'x'.repeat(14_000), 'edit', []),
     );
   }
-  assert.equal(evidence.checks, 'stale');
   assert.equal(evidence.files.size, 4);
   assert.equal(evidence.partial, true);
   const request = buildBoardReview({ items: completed, evidence });
@@ -112,12 +108,14 @@ test('bounds evidence, invalidates green checks, and omits whole oversized snaps
   resetWorkflowEvidence(evidence);
   assert.equal(evidence.files.size, 0);
   assert.equal(evidence.completed.size, 0);
-  assert.equal(evidence.checks, 'unknown');
 });
 
-test('uses an observed check result even without source and does not reconsider untouched completed tasks', () => {
+test('does not reconsider untouched completed tasks and passes custom model through', () => {
   const evidence = createWorkflowEvidence();
-  evidence.checks = 'failed';
+  recordFileEvidence(
+    evidence,
+    buildFileState('src/storage.ts', 'export const save = () => true;', 'edit', []),
+  );
   const request = buildBoardReview({
     items: completed,
     evidence,
@@ -128,7 +126,10 @@ test('uses an observed check result even without source and does not reconsider 
   assert.equal(request.model, 'jev-custom');
   assert.ok(request.questions[GATE_RULE_ID]);
   resetWorkflowEvidence(evidence);
-  evidence.checks = 'failed';
+  recordFileEvidence(
+    evidence,
+    buildFileState('src/storage.ts', 'export const save = () => true;', 'edit', []),
+  );
   assert.equal(
     buildBoardReview({
       items: completed,

@@ -1,4 +1,4 @@
-import type { ExtensionUIContext } from '@earendil-works/pi-coding-agent';
+import type { ExtensionUIContext, Theme } from '@earendil-works/pi-coding-agent';
 import {
   Editor,
   type EditorTheme,
@@ -12,35 +12,67 @@ import {
   type AskQuestion,
   type AskResult,
   MULTIPLE_SELECTION_MODE,
-  type RenderOption,
-  renderOptions,
+  NOTE_PREFIX,
 } from './model.ts';
-import { answerFromSelections, toggleSelection } from './selection.ts';
+import {
+  type AskEditorTarget,
+  type AskIntent,
+  type AskState,
+  askAllAnswered,
+  askEditorText,
+  askOptionsAt,
+  askQuestionAt,
+  askSelectedIndices,
+  initialAskState,
+  isReservedOption,
+  reduceAsk,
+  SUBMIT_ROW,
+} from './state.ts';
+
+interface EditorCopy {
+  readonly heading: string;
+  readonly subtitle: string;
+  readonly hint: string;
+}
+
+function singleLineNote(note: string): string {
+  return note.replaceAll(/\s+/gu, ' ').trim();
+}
+
+function sendRowColor(
+  canSubmit: boolean,
+  focused: boolean,
+): 'accent' | 'text' | 'dim' {
+  if (!canSubmit) {
+    return 'dim';
+  }
+  return focused ? 'accent' : 'text';
+}
+
+function answerSummary(answer: AskAnswer): string {
+  if (answer.selections === undefined || answer.selections.length === 0) {
+    return answer.label;
+  }
+  return answer.selections.map((selection) => selection.label).join(', ');
+}
 
 export async function runAskUi(
   ui: Pick<ExtensionUIContext, 'custom'>,
   questions: readonly AskQuestion[],
 ): Promise<AskResult> {
-  const isMulti = questions.length > 1;
-  const totalTabs = questions.length + 1;
-
   return ui.custom<AskResult>((tui, theme, _keybindings, done) => {
-    let currentTab = 0;
-    const firstQuestion = questions[0];
-    let optionIndex = firstQuestion?.recommendedIndices[0] ?? 0;
-    let inputMode = false;
-    let inputQuestionId: string | null = null;
+    let state = initialAskState(questions);
+    let lastEditorTarget: AskEditorTarget | null = null;
     let cachedLines: string[] | undefined;
-    const answers = new Map<string, AskAnswer>();
 
     const editorTheme: EditorTheme = {
-      borderColor: (s) => theme.fg('accent', s),
+      borderColor: (text) => theme.fg('accent', text),
       selectList: {
-        selectedPrefix: (t) => theme.fg('accent', t),
-        selectedText: (t) => theme.fg('accent', t),
-        description: (t) => theme.fg('muted', t),
-        scrollInfo: (t) => theme.fg('dim', t),
-        noMatch: (t) => theme.fg('warning', t),
+        selectedPrefix: (text) => theme.fg('accent', text),
+        selectedText: (text) => theme.fg('accent', text),
+        description: (text) => theme.fg('muted', text),
+        scrollInfo: (text) => theme.fg('dim', text),
+        noMatch: (text) => theme.fg('warning', text),
       },
     };
     const editor = new Editor(tui, editorTheme);
@@ -50,217 +82,43 @@ export async function runAskUi(
       tui.requestRender();
     }
 
-    function submit(cancelled: boolean): void {
+    function syncEditor(): void {
+      const target = state.editor;
+      if (target === lastEditorTarget) {
+        return;
+      }
+      lastEditorTarget = target;
+      editor.setText(target === null ? '' : askEditorText(state, questions));
+    }
+
+    function finish(cancelled: boolean): void {
       done({
         questions,
-        answers: Array.from(answers.values()),
+        answers: Array.from(state.answers.values()),
+        note: state.note.length > 0 ? state.note : undefined,
         cancelled,
       });
     }
 
-    function currentQuestion(): AskQuestion | undefined {
-      return questions[currentTab];
-    }
-
-    function currentOptions(): RenderOption[] {
-      const question = currentQuestion();
-      if (question === undefined) {
-        return [];
-      }
-      return renderOptions(question);
-    }
-
-    function allAnswered(): boolean {
-      return questions.every((question) => answers.has(question.id));
-    }
-
-    function focusTab(tab: number): void {
-      currentTab = tab;
-      const question = questions[tab];
-      if (question === undefined) {
-        optionIndex = 0;
-        refresh();
+    function apply(intent: AskIntent): void {
+      const step = reduceAsk({ state, intent, questions });
+      state = step.state;
+      if (step.effect.kind === 'finish') {
+        finish(step.effect.cancelled);
         return;
       }
-      const saved = answers.get(question.id);
-      optionIndex =
-        saved?.index !== undefined
-          ? saved.index - 1
-          : (question.recommendedIndices[0] ?? 0);
+      syncEditor();
       refresh();
-    }
-
-    function advanceAfterAnswer(): void {
-      if (!isMulti) {
-        submit(false);
-        return;
-      }
-      if (currentTab < questions.length - 1) {
-        focusTab(currentTab + 1);
-        return;
-      }
-      focusTab(questions.length);
-    }
-
-    function saveAnswer(answer: AskAnswer): void {
-      answers.set(answer.id, answer);
-    }
-
-    function selectedIndices(question: AskQuestion): readonly number[] {
-      const saved = answers.get(question.id);
-      if (saved?.selections === undefined) {
-        return [];
-      }
-      return saved.selections.map((selection) => selection.index - 1);
-    }
-
-    function answerSummary(answer: AskAnswer): string {
-      if (answer.selections === undefined || answer.selections.length === 0) {
-        return answer.label;
-      }
-      return answer.selections.map((selection) => selection.label).join(', ');
-    }
-
-    function isReservedOption(opt: RenderOption): boolean {
-      return opt.isOther === true || opt.isOutOfScope === true;
-    }
-
-    function activateReservedOption(
-      question: AskQuestion,
-      opt: RenderOption,
-      index: number,
-    ): void {
-      if (opt.isOther === true) {
-        openCustomEditor(question);
-        return;
-      }
-      saveAnswer({
-        id: question.id,
-        value: opt.value,
-        label: opt.label,
-        wasCustom: false,
-        outOfScope: true,
-        index: index + 1,
-      });
-      advanceAfterAnswer();
-    }
-
-    function openCustomEditor(question: AskQuestion): void {
-      inputMode = true;
-      inputQuestionId = question.id;
-      const saved = answers.get(question.id);
-      if (saved?.wasCustom === true) {
-        editor.setText(saved.label);
-      } else {
-        editor.setText('');
-      }
-      refresh();
-    }
-
-    function confirmOption(
-      question: AskQuestion,
-      opts: readonly RenderOption[],
-      index: number,
-    ): void {
-      const opt = opts[index];
-      if (opt === undefined) {
-        return;
-      }
-      if (isReservedOption(opt)) {
-        activateReservedOption(question, opt, index);
-        return;
-      }
-      const original = question.options[index];
-      saveAnswer({
-        id: question.id,
-        value: original?.value ?? opt.value,
-        label: original?.label ?? opt.label,
-        wasCustom: false,
-        outOfScope: false,
-        index: index + 1,
-      });
-      advanceAfterAnswer();
-    }
-
-    function toggleMultipleOption(
-      question: AskQuestion,
-      opts: readonly RenderOption[],
-      index: number,
-    ): void {
-      const opt = opts[index];
-      if (opt === undefined) {
-        return;
-      }
-      if (isReservedOption(opt)) {
-        activateReservedOption(question, opt, index);
-        return;
-      }
-      const next = toggleSelection(selectedIndices(question), index);
-      if (next.length === 0) {
-        answers.delete(question.id);
-        refresh();
-        return;
-      }
-      answers.set(question.id, answerFromSelections(question, next));
-      refresh();
-    }
-
-    function confirmMultipleSelection(
-      question: AskQuestion,
-      opts: readonly RenderOption[],
-      index: number,
-    ): void {
-      const opt = opts[index];
-      if (opt === undefined) {
-        return;
-      }
-      if (isReservedOption(opt)) {
-        activateReservedOption(question, opt, index);
-        return;
-      }
-      if (selectedIndices(question).length === 0) {
-        refresh();
-        return;
-      }
-      advanceAfterAnswer();
     }
 
     editor.onSubmit = (value) => {
-      if (inputQuestionId === null) {
-        return;
-      }
-      const trimmed = value.trim();
-      if (trimmed.length === 0) {
-        inputMode = false;
-        inputQuestionId = null;
-        editor.setText('');
-        refresh();
-        return;
-      }
-      const question = questions.find((entry) => entry.id === inputQuestionId);
-      const displayIndex =
-        question === undefined ? 1 : renderOptions(question).length;
-      saveAnswer({
-        id: inputQuestionId,
-        value: trimmed,
-        label: trimmed,
-        wasCustom: true,
-        outOfScope: false,
-        index: displayIndex,
-      });
-      inputMode = false;
-      inputQuestionId = null;
-      editor.setText('');
-      advanceAfterAnswer();
+      apply({ kind: 'saveEditor', text: value });
     };
 
     function handleInput(data: string): void {
-      if (inputMode) {
+      if (state.editor !== null) {
         if (matchesKey(data, Key.escape)) {
-          inputMode = false;
-          inputQuestionId = null;
-          editor.setText('');
-          refresh();
+          apply({ kind: 'closeEditor' });
           return;
         }
         editor.handleInput(data);
@@ -268,37 +126,37 @@ export async function runAskUi(
         return;
       }
 
-      const question = currentQuestion();
-      const opts = currentOptions();
+      const question = askQuestionAt(state, questions);
+      const options = askOptionsAt(state, questions);
 
-      if (isMulti) {
-        if (matchesKey(data, Key.tab) || matchesKey(data, Key.right)) {
-          focusTab((currentTab + 1) % totalTabs);
-          return;
-        }
-        if (matchesKey(data, Key.shift('tab')) || matchesKey(data, Key.left)) {
-          focusTab((currentTab - 1 + totalTabs) % totalTabs);
-          return;
-        }
-      }
-
-      if (currentTab === questions.length) {
-        if (matchesKey(data, Key.enter) && allAnswered()) {
-          submit(false);
-        } else if (matchesKey(data, Key.escape)) {
-          submit(true);
-        }
+      if (matchesKey(data, Key.tab) || matchesKey(data, Key.right)) {
+        apply({ kind: 'cycleTab', delta: 1 });
         return;
       }
-
+      if (matchesKey(data, Key.shift('tab')) || matchesKey(data, Key.left)) {
+        apply({ kind: 'cycleTab', delta: -1 });
+        return;
+      }
       if (matchesKey(data, Key.up)) {
-        optionIndex = Math.max(0, optionIndex - 1);
-        refresh();
+        apply({ kind: 'move', delta: -1 });
         return;
       }
       if (matchesKey(data, Key.down)) {
-        optionIndex = Math.min(opts.length - 1, optionIndex + 1);
-        refresh();
+        apply({ kind: 'move', delta: 1 });
+        return;
+      }
+      if (matchesKey(data, Key.enter)) {
+        apply({ kind: 'confirm' });
+        return;
+      }
+
+      const digit = optionIndexFromDigit(data, options.length);
+      if (digit !== undefined && question !== undefined) {
+        apply(
+          question.selectionMode === MULTIPLE_SELECTION_MODE
+            ? { kind: 'toggle', index: digit }
+            : { kind: 'choose', index: digit },
+        );
         return;
       }
 
@@ -306,32 +164,12 @@ export async function runAskUi(
         question?.selectionMode === MULTIPLE_SELECTION_MODE &&
         matchesKey(data, Key.space)
       ) {
-        toggleMultipleOption(question, opts, optionIndex);
-        return;
-      }
-
-      const digit = optionIndexFromDigit(data, opts.length);
-      if (digit !== undefined && question !== undefined) {
-        optionIndex = digit;
-        if (question.selectionMode === MULTIPLE_SELECTION_MODE) {
-          toggleMultipleOption(question, opts, digit);
-        } else {
-          confirmOption(question, opts, digit);
-        }
-        return;
-      }
-
-      if (matchesKey(data, Key.enter) && question !== undefined) {
-        if (question.selectionMode === MULTIPLE_SELECTION_MODE) {
-          confirmMultipleSelection(question, opts, optionIndex);
-        } else {
-          confirmOption(question, opts, optionIndex);
-        }
+        apply({ kind: 'toggle', index: state.optionIndex });
         return;
       }
 
       if (matchesKey(data, Key.escape)) {
-        submit(true);
+        apply({ kind: 'finish', cancelled: true });
       }
     }
 
@@ -342,8 +180,8 @@ export async function runAskUi(
 
       const lines: string[] = [];
       const renderWidth = Math.max(1, width);
-      const question = currentQuestion();
-      const opts = currentOptions();
+      const question = askQuestionAt(state, questions);
+      const options = askOptionsAt(state, questions);
 
       function addWrapped(text: string): void {
         lines.push(...wrapTextWithAnsi(text, renderWidth));
@@ -367,85 +205,76 @@ export async function runAskUi(
       }
 
       lines.push(theme.fg('accent', '─'.repeat(renderWidth)));
+      addWrappedWithPrefix(' ', tabLine({ theme, state, questions }));
+      lines.push('');
 
-      if (isMulti) {
-        const tabs: string[] = [];
-        for (let index = 0; index < questions.length; index += 1) {
-          const entry = questions[index];
-          if (entry === undefined) {
-            continue;
-          }
-          const isActive = index === currentTab;
-          const isAnswered = answers.has(entry.id);
-          const mark = isAnswered ? '●' : '○';
-          const color = isAnswered ? 'success' : 'muted';
-          const text = ` ${mark} ${entry.label} `;
-          const styled = isActive
-            ? theme.bg('selectedBg', theme.fg('text', text))
-            : theme.fg(color, text);
-          tabs.push(styled);
+      function renderOptionList(): void {
+        if (question === undefined) {
+          return;
         }
-        const canSubmit = allAnswered();
-        const isSubmitTab = currentTab === questions.length;
-        const submitText = ' Submit ';
-        const submitStyled = isSubmitTab
-          ? theme.bg('selectedBg', theme.fg('text', submitText))
-          : theme.fg(canSubmit ? 'success' : 'dim', submitText);
-        tabs.push(submitStyled);
-        addWrappedWithPrefix(' ', tabs.join(' '));
-        lines.push('');
-      }
-
-      function renderOptionList(questionForList: AskQuestion): void {
         const isMultipleAnswer =
-          questionForList.selectionMode === MULTIPLE_SELECTION_MODE;
-        const selected = selectedIndices(questionForList);
-        for (let index = 0; index < opts.length; index += 1) {
-          const opt = opts[index];
-          if (opt === undefined) {
+          question.selectionMode === MULTIPLE_SELECTION_MODE;
+        const selected = askSelectedIndices(state, questions);
+        for (let index = 0; index < options.length; index += 1) {
+          const option = options[index];
+          if (option === undefined) {
             continue;
           }
-          if (opt.isOutOfScope === true) {
+          if (option.isOutOfScope === true) {
             lines.push('');
           }
-          const focused = index === optionIndex;
+          const focused = index === state.optionIndex;
           const prefix = focused ? theme.fg('accent', '> ') : '  ';
           const color = focused ? 'accent' : 'text';
           let line = '';
-          if (isMultipleAnswer && !isReservedOption(opt)) {
+          if (isMultipleAnswer && !isReservedOption(option)) {
             line += selected.includes(index)
               ? theme.fg('success', '[x] ')
               : theme.fg('dim', '[ ] ');
           }
-          line += theme.fg(color, `${String(index + 1)}. ${opt.label}`);
-          if (opt.isRecommended === true) {
+          line += theme.fg(color, `${String(index + 1)}. ${option.label}`);
+          if (option.isRecommended === true) {
             line = `${line} ${theme.fg('dim', 'recommended')}`;
           }
           addWrappedWithPrefix(prefix, line);
-          if (opt.description !== undefined) {
-            addWrappedWithPrefix('     ', theme.fg('muted', opt.description));
+          if (option.description !== undefined) {
+            addWrappedWithPrefix('     ', theme.fg('muted', option.description));
           }
         }
       }
 
-      if (inputMode && question !== undefined) {
+      function renderEditorBody(copy: EditorCopy): void {
         addWrappedWithPrefix(
           ' ',
-          theme.fg('accent', theme.bold(question.prompt)),
+          theme.fg('accent', theme.bold(copy.heading)),
         );
         lines.push('');
-        addWrappedWithPrefix(' ', theme.fg('muted', 'Custom answer'));
+        addWrappedWithPrefix(' ', theme.fg('muted', copy.subtitle));
         for (const line of editor.render(Math.max(1, renderWidth - 2))) {
           lines.push(` ${line}`);
         }
         lines.push('');
-        addWrappedWithPrefix(
-          ' ',
-          theme.fg('dim', 'Enter save · Esc back to options'),
-        );
-      } else if (currentTab === questions.length) {
+        addWrappedWithPrefix(' ', theme.fg('dim', copy.hint));
+      }
+
+      function editorCopy(target: AskEditorTarget): EditorCopy {
+        if (target.kind === 'note') {
+          return {
+            heading: 'Note for these answers',
+            subtitle: 'Sent with the answers',
+            hint: 'Enter save · Shift+Enter new line · Esc back',
+          };
+        }
+        return {
+          heading: question?.prompt ?? '',
+          subtitle: 'Custom answer',
+          hint: 'Enter save · Esc back to options',
+        };
+      }
+
+      function renderSubmitPage(): void {
         for (const entry of questions) {
-          const answer = answers.get(entry.id);
+          const answer = state.answers.get(entry.id);
           const name = theme.fg('muted', `${entry.label}: `);
           if (answer === undefined) {
             addWrappedWithPrefix(
@@ -465,15 +294,31 @@ export async function runAskUi(
             `${name}${theme.fg('dim', kind)}${theme.fg('text', answerSummary(answer))}`,
           );
         }
-        lines.push('');
-        if (allAnswered()) {
+        if (state.note.length > 0) {
           addWrappedWithPrefix(
             ' ',
-            theme.fg('success', 'Enter send answers · Esc cancel'),
+            `${theme.fg('muted', NOTE_PREFIX)}${theme.fg('text', singleLineNote(state.note))}`,
           );
-        } else {
+        }
+        lines.push('');
+        const canSubmit = askAllAnswered(state, questions);
+        const sendFocused = state.submitRow === SUBMIT_ROW.send;
+        addWrappedWithPrefix(
+          sendFocused ? theme.fg('accent', '> ') : '  ',
+          theme.fg(sendRowColor(canSubmit, sendFocused), 'Send answers'),
+        );
+        const noteFocused = state.submitRow === SUBMIT_ROW.note;
+        addWrappedWithPrefix(
+          noteFocused ? theme.fg('accent', '> ') : '  ',
+          theme.fg(
+            noteFocused ? 'accent' : 'text',
+            state.note.length > 0 ? 'Edit note' : 'Add a note',
+          ),
+        );
+        lines.push('');
+        if (!canSubmit) {
           const missing = questions
-            .filter((entry) => !answers.has(entry.id))
+            .filter((entry) => !state.answers.has(entry.id))
             .map((entry) => entry.label)
             .join(', ');
           addWrappedWithPrefix(
@@ -481,12 +326,29 @@ export async function runAskUi(
             theme.fg('warning', `Answer ${missing} to continue`),
           );
         }
+        addWrappedWithPrefix(' ', theme.fg('dim', submitHint(canSubmit)));
+      }
+
+      function submitHint(canSubmit: boolean): string {
+        if (state.submitRow === SUBMIT_ROW.note) {
+          return 'Enter edit · Up back · Esc cancel';
+        }
+        if (!canSubmit) {
+          return 'Down note · Esc cancel';
+        }
+        return 'Enter send · Down note · Esc cancel';
+      }
+
+      if (state.editor !== null) {
+        renderEditorBody(editorCopy(state.editor));
+      } else if (state.tab === questions.length) {
+        renderSubmitPage();
       } else if (question !== undefined) {
         addWrappedWithPrefix(
           ' ',
           theme.fg('accent', theme.bold(question.prompt)),
         );
-        const saved = answers.get(question.id);
+        const saved = state.answers.get(question.id);
         if (saved !== undefined) {
           addWrappedWithPrefix(
             ' ',
@@ -494,26 +356,24 @@ export async function runAskUi(
           );
         }
         lines.push('');
-        renderOptionList(question);
+        renderOptionList();
       }
 
-      if (!inputMode && currentTab !== questions.length) {
+      if (state.editor === null && state.tab !== questions.length) {
         lines.push('');
         if (
           question?.selectionMode === MULTIPLE_SELECTION_MODE &&
-          selectedIndices(question).length === 0
+          askSelectedIndices(state, questions).length === 0
         ) {
           addWrappedWithPrefix(
             ' ',
             theme.fg('warning', 'Select at least one option'),
           );
         }
-        const count = String(opts.length);
-        let help = `↑↓ or 1–${count} · Enter select · Esc cancel`;
+        const count = String(options.length);
+        let help = `↑↓ or 1–${count} · Enter · Tab next · Esc cancel`;
         if (question?.selectionMode === MULTIPLE_SELECTION_MODE) {
-          help = `↑↓ or 1–${count} toggle · Space toggle · Enter confirm · Esc cancel`;
-        } else if (isMulti) {
-          help = `↑↓ or 1–${count} · Enter · Tab next · Esc cancel`;
+          help = `↑↓ or 1–${count} toggle · Space toggle · Enter confirm · Tab next · Esc cancel`;
         }
         addWrappedWithPrefix(' ', theme.fg('dim', help));
       }
@@ -531,6 +391,41 @@ export async function runAskUi(
       handleInput,
     };
   });
+}
+
+interface TabLineInput {
+  readonly theme: Theme;
+  readonly state: AskState;
+  readonly questions: readonly AskQuestion[];
+}
+
+function tabLine({ theme, state, questions }: TabLineInput): string {
+  const tabs: string[] = [];
+  for (let index = 0; index < questions.length; index += 1) {
+    const entry = questions[index];
+    if (entry === undefined) {
+      continue;
+    }
+    const isActive = index === state.tab;
+    const isAnswered = state.answers.has(entry.id);
+    const mark = isAnswered ? '●' : '○';
+    const color = isAnswered ? 'success' : 'muted';
+    const text = ` ${mark} ${entry.label} `;
+    tabs.push(
+      isActive
+        ? theme.bg('selectedBg', theme.fg('text', text))
+        : theme.fg(color, text),
+    );
+  }
+  const isSubmitTab = state.tab === questions.length;
+  const canSubmit = askAllAnswered(state, questions);
+  const submitText = ' Submit ';
+  tabs.push(
+    isSubmitTab
+      ? theme.bg('selectedBg', theme.fg('text', submitText))
+      : theme.fg(canSubmit ? 'success' : 'dim', submitText),
+  );
+  return tabs.join(' ');
 }
 
 function optionIndexFromDigit(

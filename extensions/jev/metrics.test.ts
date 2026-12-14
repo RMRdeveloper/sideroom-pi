@@ -7,7 +7,13 @@ import {
 import type { JevNote } from './model.ts';
 
 function note(path: string, ruleId: string): JevNote {
-  return { path, ruleId, probability: 0.9, model: 'jev-test' };
+  return {
+    path,
+    ruleId,
+    probability: 0.9,
+    model: 'jev-test',
+    dependencies: [],
+  };
 }
 
 test('mutes a rule only after reaching min samples below the acceptance floor', () => {

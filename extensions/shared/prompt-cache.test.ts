@@ -8,7 +8,6 @@ import type {
   ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
 import registerAsk from '../ask/index.ts';
-import registerDone from '../done/index.ts';
 import registerExplain from '../explain/index.ts';
 import registerGuidelines from '../guidelines/index.ts';
 import registerJev from '../jev/index.ts';
@@ -27,7 +26,6 @@ const SYSTEM_PROMPT_MUTATORS = ['explain', 'guidelines', 'persona'];
 
 const EXTENSIONS: readonly ExtensionEntry[] = [
   ['ask', registerAsk],
-  ['done', registerDone],
   ['explain', registerExplain],
   ['guidelines', registerGuidelines],
   ['jev', registerJev],

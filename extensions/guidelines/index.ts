@@ -25,6 +25,7 @@ import {
 
 export interface GuidelinesExtensionOptions {
   readonly loadSettings?: () => SideroomSettings;
+  readonly hasTestSetup?: (cwd: string) => boolean;
 }
 
 export default function registerGuidelines(
@@ -41,7 +42,7 @@ export default function registerGuidelines(
     name: GUIDELINES_TOOL_NAME,
     label: 'Sideroom Guidelines',
     description:
-      'Before write or edit, load the complete Sideroom coding skill and the language guide for the target path (or multiple paths in one call). Unsupported languages load only the general skill. Call directly, not from another tool. Reuse loaded guides in this agent run; reload after compaction or a new run. Full reads of the packaged documents through read remain supported.',
+      'Before write or edit of a source file, load the complete Sideroom coding skill and the language guide for the target path (or multiple paths in one call). Unsupported languages load only the general skill. Call directly, not from another tool. Reuse loaded guides across this session; reload after compaction, a branch change, or a new session. Full reads of the packaged documents through read remain supported.',
     parameters: Type.Object({
       path: Type.Optional(
         Type.String({
@@ -64,7 +65,7 @@ export default function registerGuidelines(
       ),
     }),
     exposure: 'model-only',
-    executionMode: 'sequential',
+    executionMode: 'parallel',
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
       const loadedPaths = new Set(readState.languageGuidesRead);
@@ -92,7 +93,10 @@ export default function registerGuidelines(
   });
 
   const reviewState = createReviewState();
-  registerReviewGuard(pi, reviewState, { loadSettings: readSettings });
+  registerReviewGuard(pi, reviewState, {
+    loadSettings: readSettings,
+    hasTestSetup: options.hasTestSetup,
+  });
   pi.on('session_start', () => {
     resetGuidelineReadState(readState);
     resetReviewTurn(reviewState);
@@ -109,6 +113,10 @@ export default function registerGuidelines(
   });
 
   pi.on('session_compact', () => {
+    resetGuidelineReadState(readState);
+  });
+
+  pi.on('session_tree', () => {
     resetGuidelineReadState(readState);
   });
 }

@@ -1,12 +1,12 @@
-
 import { basename } from 'node:path';
-import { hitRateOf } from './parse.mjs';
+import { hitRateOf, medianOf } from './parse.mjs';
 
 const NUMBER_FORMAT = new Intl.NumberFormat('en-US');
 const OPENING_ROW = {
   label: 34,
   count: 7,
   average: 16,
+  median: 16,
   total: 18,
 };
 const SESSION_ROW = {
@@ -29,6 +29,7 @@ export function sumSessions(sessions) {
     skippedLines: sumOf(sessions, (session) => session.skippedLines),
     hitRate: hitRateOf(input, cacheRead, cacheWrite),
     openings: {
+      coldStart: sumGroups(sessions, 'coldStart'),
       updatedBoard: sumGroups(sessions, 'updatedBoard'),
       untouchedBoard: sumGroups(sessions, 'untouchedBoard'),
     },
@@ -44,20 +45,12 @@ export function formatReport(sessions) {
       'turn opening',
       'turns',
       'avg recomputed',
+      'med recomputed',
       'total recomputed',
     ]),
-    formatOpeningRow([
-      'after a work-board update',
-      String(total.openings.updatedBoard.count),
-      formatNumber(total.openings.updatedBoard.averageRecomputed),
-      formatNumber(total.openings.updatedBoard.totalRecomputed),
-    ]),
-    formatOpeningRow([
-      'after a turn without one',
-      String(total.openings.untouchedBoard.count),
-      formatNumber(total.openings.untouchedBoard.averageRecomputed),
-      formatNumber(total.openings.untouchedBoard.totalRecomputed),
-    ]),
+    formatOpeningGroup('first turn (cold)', total.openings.coldStart),
+    formatOpeningGroup('after a work-board update', total.openings.updatedBoard),
+    formatOpeningGroup('after a turn without one', total.openings.untouchedBoard),
     '',
     formatSessionRow(['path', 'calls', 'hit', 'board', 'other']),
   ];
@@ -66,6 +59,16 @@ export function formatReport(sessions) {
     lines.push(formatSessionRow(sessionRowCells(session)));
   }
   return lines.join('\n');
+}
+
+function formatOpeningGroup(label, group) {
+  return formatOpeningRow([
+    label,
+    String(group.count),
+    formatNumber(group.averageRecomputed),
+    formatNumber(group.medianRecomputed),
+    formatNumber(group.totalRecomputed),
+  ]);
 }
 
 function formatTotals(sessionCount, total) {
@@ -82,12 +85,13 @@ function formatTotals(sessionCount, total) {
 }
 
 function sessionRowCells(session) {
+  const coldCount = session.openings.coldStart?.count ?? 0;
   return [
     basename(session.path),
     String(session.calls),
     `${String(session.hitRate)}%`,
     String(session.openings.updatedBoard.count),
-    String(session.openings.untouchedBoard.count),
+    String(coldCount + session.openings.untouchedBoard.count),
   ];
 }
 
@@ -106,15 +110,29 @@ function sumOf(sessions, pick) {
 function sumGroups(sessions, groupName) {
   let count = 0;
   let totalRecomputed = 0;
+  const values = [];
   for (const session of sessions) {
     const group = session.openings[groupName];
+    if (group === undefined) {
+      continue;
+    }
     count += group.count;
     totalRecomputed += group.totalRecomputed;
+    if (Array.isArray(group.values)) {
+      values.push(...group.values);
+    }
   }
   return {
     count,
     totalRecomputed,
     averageRecomputed: count === 0 ? 0 : Math.round(totalRecomputed / count),
+    medianRecomputed:
+      values.length > 0
+        ? medianOf(values)
+        : count === 0
+          ? 0
+          : Math.round(totalRecomputed / count),
+    values,
   };
 }
 
@@ -123,7 +141,8 @@ function formatOpeningRow(cells) {
     cells[0].padEnd(OPENING_ROW.label),
     cells[1].padStart(OPENING_ROW.count),
     cells[2].padStart(OPENING_ROW.average),
-    cells[3].padStart(OPENING_ROW.total),
+    cells[3].padStart(OPENING_ROW.median),
+    cells[4].padStart(OPENING_ROW.total),
   ].join(' ');
 }
 

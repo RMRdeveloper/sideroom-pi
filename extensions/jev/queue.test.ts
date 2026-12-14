@@ -122,3 +122,62 @@ test('drain stops waiting when the timeout elapses or the signal aborts', async 
   gate.release();
   await queue.drain();
 });
+
+test('runs several reviews at once up to the configured limit', async () => {
+  const queue = new JevReviewQueue(() => 2);
+  const firstGate = deferred();
+  const secondGate = deferred();
+  const thirdGate = deferred();
+  const started: string[] = [];
+  queue.enqueue({
+    key: 'one',
+    run: async () => {
+      started.push('one');
+      await firstGate.promise;
+    },
+  });
+  queue.enqueue({
+    key: 'two',
+    run: async () => {
+      started.push('two');
+      await secondGate.promise;
+    },
+  });
+  queue.enqueue({
+    key: 'three',
+    run: async () => {
+      started.push('three');
+      await thirdGate.promise;
+    },
+  });
+
+  await tick();
+  assert.deepEqual(started, ['one', 'two']);
+
+  firstGate.release();
+  await tick();
+  assert.deepEqual(started, ['one', 'two', 'three']);
+
+  secondGate.release();
+  thirdGate.release();
+  await queue.drain();
+});
+
+test('keeps one review at a time by default', async () => {
+  const queue = new JevReviewQueue();
+  const gate = deferred();
+  const started: string[] = [];
+  queue.enqueue({ key: 'one', run: async () => { started.push('one'); await gate.promise; } });
+  queue.enqueue({ key: 'two', run: async () => { started.push('two'); } });
+
+  await tick();
+  assert.deepEqual(started, ['one']);
+
+  gate.release();
+  await queue.drain();
+  assert.deepEqual(started, ['one', 'two']);
+});
+
+function tick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}

@@ -1,7 +1,6 @@
 ---
 name: sideroom-test-design
-description: "Design behavior-focused, mutation-resilient tests at module seams covering happy paths, error branches, and boundary invariants."
-whenToUse: Use when writing new tests, hardening weak test suites, closing error-branch blind spots, or improving mutation score. Do not use to diagnose an existing failing bug first (use sideroom-debug) or to audit an entire PR (use sideroom-review).
+description: "Design behavior-focused, mutation-resilient tests at module seams covering happy paths, error branches, and boundary invariants. Use when writing or hardening tests; not for diagnosing a bug first (sideroom-debug) or auditing a PR (sideroom-review)."
 license: MIT
 metadata:
   author: RMRdeveloper

@@ -7,46 +7,34 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
-import { registerDoneGuard } from '../done/guard.ts';
-import {
-  createDoneState,
-  MISSING_TEST_NOTICE_TYPE,
-} from '../done/model.ts';
 import registerExplain from '../explain/index.ts';
 import {
   createReviewState,
   REVIEW_STEER_TYPE,
   registerReviewGuard,
 } from '../guidelines/review.ts';
-import { PERSONA_STEER_TYPE } from '../persona/catalog.ts';
 import {
-  createPersonaGuardState,
-  registerPersonaGuard,
-} from '../persona/guard.ts';
+  DEFAULT_SIDEROOM_SETTINGS,
+  type SideroomSettings,
+} from './config.ts';
 import { REVIEW_NOTE_EVENT } from './review-note.ts';
 import {
   registerSettleGuard,
-  registerSettleSupplement,
   registerSettleWait,
   SETTLE_PRIORITY,
+  withHiddenSteer,
 } from './settle.ts';
 
 type Handler = (event: never, ctx: ExtensionContext) => unknown;
-type Stage = 'review' | 'done' | 'explain' | 'persona';
+type Stage = 'review' | 'explain' | 'secondary';
 
 const BEFORE_SETTLE_EVENT = 'agent_before_settle';
 const SETTLE_WAIT_CHANNEL = 'sideroom:settle-wait';
 const SETTLE_PRIORITY_CHANNEL = 'sideroom:settle-priority';
-const SETTLE_SUPPLEMENT_CHANNEL = 'sideroom:settle-supplement';
-const SUPPLEMENT_TYPE = 'sideroom-test-supplement';
-const SUPPLEMENT_CONTENT = 'Add a test for the changed rule.';
+const SECONDARY_STEER_TYPE = 'sideroom-secondary-steer';
+const SECONDARY_PRIORITY = 1;
 const WAITS_PER_ACCEPTED_BOUNDARY = 2;
 
-const CHECK = {
-  executable: 'npm',
-  args: ['run', 'check'],
-  display: 'npm run check',
-};
 const EARLIER_ENTRY = {
   type: 'custom_message',
   customType: 'other-extension',
@@ -54,14 +42,21 @@ const EARLIER_ENTRY = {
   display: false,
 } as const;
 
-function harness(order: readonly Stage[], hasTests = false) {
+function harness(
+  order: readonly Stage[],
+  hasTests = false,
+  settings: SideroomSettings = DEFAULT_SIDEROOM_SETTINGS,
+) {
   const bus = createEventBus();
   const handlers = new Map<string, Handler[]>();
   const review = createReviewState();
-  const done = createDoneState();
-  const persona = createPersonaGuardState();
+  const secondary = { armed: false, steers: 0 };
   let pendingMessages = false;
-  const ctx = { cwd: '/work', mode: 'tui', hasPendingMessages: () => pendingMessages } as ExtensionContext;
+  const ctx = {
+    cwd: '/work',
+    mode: 'tui',
+    hasPendingMessages: () => pendingMessages,
+  } as ExtensionContext;
   const steers: string[] = [];
   const contents: string[] = [];
 
@@ -80,18 +75,28 @@ function harness(order: readonly Stage[], hasTests = false) {
       },
     } as unknown as ExtensionAPI;
     if (stage === 'review') {
-      registerReviewGuard(pi, review);
-    }
-    if (stage === 'done') {
-      registerDoneGuard({
-        pi,
-        state: done,
-        resolveCommand: () => ({ kind: 'detected', command: CHECK }),
-        resolveTestSetup: () => hasTests,
+      registerReviewGuard(pi, review, {
+        loadSettings: () => settings,
+        hasTestSetup: () => hasTests,
       });
     }
-    if (stage === 'persona') {
-      registerPersonaGuard(pi, persona, async () => {});
+    if (stage === 'secondary') {
+      registerSettleGuard(pi, {
+        priority: SECONDARY_PRIORITY,
+        pending: () => secondary.armed && secondary.steers < 1,
+        handle: (event) => {
+          if (!secondary.armed || secondary.steers >= 1) {
+            return;
+          }
+          secondary.armed = false;
+          secondary.steers += 1;
+          return withHiddenSteer({
+            event,
+            customType: SECONDARY_STEER_TYPE,
+            content: 'Secondary follow-up.',
+          });
+        },
+      });
     }
     if (stage === 'explain') {
       registerExplain(pi);
@@ -120,7 +125,7 @@ function harness(order: readonly Stage[], hasTests = false) {
       ...overrides,
     } as AgentBeforeSettleEvent;
     for (const handler of handlers.get('agent_before_settle') ?? []) {
-      const result = await handler(event as never, ctx) as
+      const result = (await handler(event as never, ctx)) as
         | AgentBeforeSettleEventResult
         | undefined;
       event = {
@@ -138,66 +143,59 @@ function harness(order: readonly Stage[], hasTests = false) {
       return entry.type === 'custom_message' ? entry.customType : '';
     });
     assert.ok(
-      types.filter(
-        (type) =>
-          type !== PERSONA_STEER_TYPE &&
-          type !== MISSING_TEST_NOTICE_TYPE,
-      ).length <= 1,
+      types.length <= 1,
       'at most one necessary stage may steer per boundary',
     );
     steers.push(...types);
     return types;
   }
   function addWait(wait: () => Promise<void>) {
-    registerSettleWait({
-      events: {
-        on: (name: string, handler: (payload: unknown) => void) => bus.on(name, handler),
-        emit: (name: string, payload: unknown) => bus.emit(name, payload),
-      },
-      on(name: string, handler: Handler) {
-        handlers.set(name, [...(handlers.get(name) ?? []), handler]);
-      },
-    } as unknown as ExtensionAPI, wait);
+    registerSettleWait(
+      {
+        events: {
+          on: (name: string, handler: (payload: unknown) => void) =>
+            bus.on(name, handler),
+          emit: (name: string, payload: unknown) => bus.emit(name, payload),
+        },
+        on(name: string, handler: Handler) {
+          handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+        },
+      } as unknown as ExtensionAPI,
+      wait,
+    );
   }
-  return { review, done, persona, bus, steers, contents, emit, mutate, settle, addWait, setPendingMessages: (pending: boolean) => { pendingMessages = pending; } };
+  return {
+    review,
+    secondary,
+    bus,
+    steers,
+    contents,
+    emit,
+    mutate,
+    settle,
+    addWait,
+    setPendingMessages: (pending: boolean) => {
+      pendingMessages = pending;
+    },
+  };
 }
 
 const ORDERS: readonly (readonly Stage[])[] = [
-  ['review', 'done', 'explain'],
-  ['review', 'explain', 'done'],
-  ['done', 'review', 'explain'],
-  ['done', 'explain', 'review'],
-  ['explain', 'review', 'done'],
-  ['explain', 'done', 'review'],
+  ['review', 'explain'],
+  ['explain', 'review'],
 ];
 
 for (const order of ORDERS) {
-  test(`reviews without a forced check or walkthrough continuation with ${order.join(', ')}`, async () => {
+  test(`reviews without a walkthrough continuation with ${order.join(', ')}`, async () => {
     const run = harness(order);
     for (let index = 0; index < 5; index += 1) {
       run.mutate(`src/file-${index}.ts`);
     }
     assert.deepEqual(await run.settle({ continue: true }), []);
     assert.equal(run.review.steeredThisTurn, false);
-    assert.equal(run.done.checksGreen, false);
     assert.deepEqual(await run.settle(), [REVIEW_STEER_TYPE]);
     assert.deepEqual(await run.settle(), []);
-    run.emit('tool_call', {
-      toolName: 'bash',
-      toolCallId: 'check',
-      input: { command: CHECK.display },
-    });
-    run.emit('tool_result', {
-      toolName: 'bash',
-      toolCallId: 'check',
-      input: {},
-      isError: false,
-    });
-    assert.deepEqual(await run.settle(), []);
-    assert.deepEqual(await run.settle(), []);
-    assert.deepEqual(run.steers, [
-      REVIEW_STEER_TYPE,
-    ]);
+    assert.deepEqual(run.steers, [REVIEW_STEER_TYPE]);
   });
 
   test(`reviews late semantic notes without a walkthrough continuation with ${order.join(', ')}`, async () => {
@@ -211,154 +209,52 @@ for (const order of ORDERS) {
     run.bus.emit(REVIEW_NOTE_EVENT, { text: 'late semantic finding' });
     assert.deepEqual(await run.settle(), [REVIEW_STEER_TYPE]);
     assert.deepEqual(await run.settle(), []);
-    assert.deepEqual(await run.settle(), []);
-    assert.deepEqual(await run.settle(), []);
   });
 }
 
 test('sessions sharing the module keep their priorities isolated on separate Pi buses', async () => {
-  const active = harness(['review', 'done', 'explain']);
+  const active = harness(['review', 'explain']);
   const other = harness(['explain']);
-  active.mutate();
   for (let index = 0; index < 5; index += 1) {
+    active.mutate(`src/file-${index}.ts`);
     other.mutate(`src/file-${index}.ts`);
   }
   assert.deepEqual(await other.settle(), []);
   assert.deepEqual(await active.settle(), [REVIEW_STEER_TYPE]);
 });
 
-for (const order of ORDERS) {
-  for (const stages of [
-    [...order, 'persona'],
-    ['persona', ...order],
-  ] as const) {
-    test(`coalesces review, style and offer with ${stages.join(', ')}`, async () => {
-      const run = harness(stages);
-      for (let index = 0; index < 5; index += 1) {
-        run.mutate(`src/file-${index}.ts`);
-      }
-      run.emit('message_end', {
-        message: {
-          role: 'assistant',
-          stopReason: 'stop',
-          content: [{ type: 'text', text: 'Great question!' }],
-        },
-      });
-      assert.deepEqual(await run.settle({ outcome: 'aborted' }), []);
-      assert.deepEqual(
-        await run.settle({ context: { pendingMessages: [{}] } } as never),
-        [],
-      );
-      assert.equal(run.persona.steersThisRun, 0);
-      assert.deepEqual(
-        (await run.settle()).sort(),
-        [REVIEW_STEER_TYPE, PERSONA_STEER_TYPE].sort(),
-      );
-      assert.equal(run.persona.steersThisRun, 1);
-      run.emit('tool_call', {
-        toolName: 'bash',
-        toolCallId: 'check',
-        input: { command: CHECK.display },
-      });
-      run.emit('tool_result', {
-        toolName: 'bash',
-        toolCallId: 'check',
-        input: {},
-        isError: false,
-      });
-      run.emit('message_end', {
-        message: {
-          role: 'assistant',
-          stopReason: 'stop',
-          content: [
-            { type: 'text', text: 'Updated the files and checks passed.' },
-          ],
-        },
-      });
-      assert.deepEqual(await run.settle(), []);
-    });
-  }
-}
-
-for (const order of ORDERS) {
-  test(`adds test coverage only to an existing review with ${order.join(', ')}`, async () => {
-    const run = harness(order, true);
-    run.emit('tool_call', {
-      toolName: 'write',
-      toolCallId: 'source',
-      input: { path: 'src/app.ts' },
-    });
-    run.emit('tool_result', {
-      toolName: 'write',
-      toolCallId: 'source',
-      input: { path: 'src/app.ts' },
-      isError: false,
-    });
-    assert.deepEqual(await run.settle({ continue: true }), []);
-    assert.equal(run.done.noticedMissingTest, false);
-    assert.deepEqual(await run.settle(), [
-      REVIEW_STEER_TYPE,
-      MISSING_TEST_NOTICE_TYPE,
-    ]);
-    assert.equal(run.done.checksGreen, false);
-    run.emit('tool_call', {
-      toolName: 'bash',
-      toolCallId: 'check',
-      input: { command: CHECK.display },
-    });
-    run.emit('tool_result', {
-      toolName: 'bash',
-      toolCallId: 'check',
-      input: {},
-      isError: false,
-    });
-    assert.deepEqual(await run.settle(), []);
-  });
-}
-
-test('never requests checks or standalone coverage when review is disabled', async () => {
-  const run = harness(['done'], true);
-  run.emit('tool_call', {
-    toolName: 'write',
-    toolCallId: 'source',
-    input: { path: 'src/app.ts' },
-  });
-  run.emit('tool_result', {
-    toolName: 'write',
-    toolCallId: 'source',
-    input: { path: 'src/app.ts' },
-    isError: false,
-  });
-  assert.deepEqual(await run.settle(), []);
-  assert.deepEqual(await run.settle(), []);
-  assert.equal(run.done.noticedMissingTest, false);
-});
-
-for (const order of ORDERS) {
-  test(`reuses the latest green check during review with ${order.join(', ')}`, async () => {
-    const run = harness(order);
-    run.mutate();
-    run.emit('tool_call', { toolName: 'bash', toolCallId: 'green', input: { command: CHECK.display } });
-    run.emit('tool_result', { toolName: 'bash', toolCallId: 'green', input: {}, isError: false });
-    await run.settle();
-    assert.match(run.contents.join('\n'), /npm run check.*passed after the latest successful file mutation/);
-    assert.match(run.contents.join('\n'), /Reuse that result if this review changes no files/);
-    assert.deepEqual(await run.settle(), []);
-    run.mutate();
-    assert.deepEqual(await run.settle(), [REVIEW_STEER_TYPE]);
-    assert.doesNotMatch(
-      run.contents.at(-1) ?? '',
-      /passed after the latest successful file mutation/,
+for (const stages of [
+  ['review', 'secondary'],
+  ['secondary', 'review'],
+] as const) {
+  test(`runs higher-priority review before a lower-priority settle guard with ${stages.join(', ')}`, async () => {
+    const run = harness(stages);
+    for (let index = 0; index < 5; index += 1) {
+      run.mutate(`src/file-${index}.ts`);
+    }
+    run.secondary.armed = true;
+    assert.deepEqual(await run.settle({ outcome: 'aborted' }), []);
+    assert.deepEqual(
+      await run.settle({ context: { pendingMessages: [{}] } } as never),
+      [],
     );
-    run.mutate();
+    assert.equal(run.secondary.steers, 0);
+    assert.deepEqual(await run.settle(), [REVIEW_STEER_TYPE]);
+    assert.equal(run.secondary.steers, 0);
+    assert.deepEqual(await run.settle(), [SECONDARY_STEER_TYPE]);
+    assert.equal(run.secondary.steers, 1);
     assert.deepEqual(await run.settle(), []);
   });
 }
 
 test('waits for background semantic notes before selecting review even when registered last', async () => {
-  const run = harness(['done', 'review', 'explain']);
-  let release: () => void = () => { throw new Error('wait gate missing'); };
-  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const run = harness(['explain', 'review']);
+  let release: () => void = () => {
+    throw new Error('wait gate missing');
+  };
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let delivered = false;
   run.addWait(async () => {
     await pending;
@@ -376,17 +272,22 @@ test('waits for background semantic notes before selecting review even when regi
 });
 
 test('postpones review without spending its budget when user input arrives during the background wait', async () => {
-  const run = harness(['review', 'done']);
-  run.mutate();
-  let release: () => void = () => { throw new Error('wait gate missing'); };
-  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const run = harness(['review']);
+  for (let index = 0; index < 5; index += 1) {
+    run.mutate(`src/file-${index}.ts`);
+  }
+  let release: () => void = () => {
+    throw new Error('wait gate missing');
+  };
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   run.addWait(() => pending);
   const boundary = run.settle();
   run.setPendingMessages(true);
   release();
   assert.deepEqual(await boundary, []);
   assert.equal(run.review.steeredThisTurn, false);
-  assert.equal(run.done.checksGreen, false);
   run.setPendingMessages(false);
   assert.deepEqual(await run.settle(), [REVIEW_STEER_TYPE]);
 });
@@ -406,7 +307,8 @@ function createSettleRig(): SettleRig {
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     },
     events: {
-      on: (name: string, handler: (payload: unknown) => void) => bus.on(name, handler),
+      on: (name: string, handler: (payload: unknown) => void) =>
+        bus.on(name, handler),
       emit: (name: string, payload: unknown) => bus.emit(name, payload),
     },
   } as unknown as ExtensionAPI;
@@ -432,7 +334,7 @@ async function runBoundary(
   } as AgentBeforeSettleEvent;
   let offeredContinuation: AgentBeforeSettleEventResult | undefined;
   for (const handler of rig.handlers.get(BEFORE_SETTLE_EVENT) ?? []) {
-    const stageContinuation = await handler(event as never, rig.ctx) as
+    const stageContinuation = (await handler(event as never, rig.ctx)) as
       | AgentBeforeSettleEventResult
       | undefined;
     if (stageContinuation !== undefined) {
@@ -470,7 +372,7 @@ test('waits only on a boundary that accepts a steer', async () => {
 test('adds a guard priority only while the guard is pending', () => {
   const pendingRig = createSettleRig();
   registerSettleGuard(pendingRig.pi, {
-    priority: SETTLE_PRIORITY.persona,
+    priority: SECONDARY_PRIORITY,
     pending: () => true,
     handle: () => undefined,
   });
@@ -479,11 +381,11 @@ test('adds a guard priority only while the guard is pending', () => {
     ctx: pendingRig.ctx,
     priorities: pendingPriorities,
   });
-  assert.deepEqual([...pendingPriorities], [SETTLE_PRIORITY.persona]);
+  assert.deepEqual([...pendingPriorities], [SECONDARY_PRIORITY]);
 
   const idleRig = createSettleRig();
   registerSettleGuard(idleRig.pi, {
-    priority: SETTLE_PRIORITY.persona,
+    priority: SECONDARY_PRIORITY,
     pending: () => false,
     handle: () => undefined,
   });
@@ -493,19 +395,6 @@ test('adds a guard priority only while the guard is pending', () => {
     priorities: idlePriorities,
   });
   assert.deepEqual([...idlePriorities], []);
-});
-
-test('collects a prepared supplement from the supplement channel', () => {
-  const rig = createSettleRig();
-  registerSettleSupplement(rig.pi, () => ({
-    customType: SUPPLEMENT_TYPE,
-    content: SUPPLEMENT_CONTENT,
-  }));
-  const messages: unknown[] = [];
-  rig.bus.emit(SETTLE_SUPPLEMENT_CHANNEL, { ctx: rig.ctx, messages });
-  assert.deepEqual(messages, [
-    { customType: SUPPLEMENT_TYPE, content: SUPPLEMENT_CONTENT },
-  ]);
 });
 
 test('leaves the boundary alone when the guard offers no continuation', async () => {
@@ -518,7 +407,7 @@ test('leaves the boundary alone when the guard offers no continuation', async ()
   assert.equal(await runBoundary(rig), undefined);
 });
 
-test('returns a declining continuation without adding supplement entries', async () => {
+test('returns a declining continuation directly', async () => {
   const rig = createSettleRig();
   const declining: AgentBeforeSettleEventResult = { continue: false };
   registerSettleGuard(rig.pi, {
@@ -526,9 +415,5 @@ test('returns a declining continuation without adding supplement entries', async
     pending: () => true,
     handle: () => declining,
   });
-  registerSettleSupplement(rig.pi, () => ({
-    customType: SUPPLEMENT_TYPE,
-    content: SUPPLEMENT_CONTENT,
-  }));
   assert.deepEqual(await runBoundary(rig), declining);
 });

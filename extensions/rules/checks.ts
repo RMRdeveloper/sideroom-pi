@@ -1,15 +1,26 @@
 import {
   LANGUAGE,
   type LanguageId,
+} from '../shared/language.ts';
+import {
   RULE_SEVERITY,
   type RuleId,
   supportsBracedConditionals,
   supportsExplicitAny,
 } from './catalog.ts';
 import { maskNonCode } from './lexer.ts';
-import type { AddedLine, RuleViolation } from './model.ts';
+import {
+  addedLineInSpan,
+  closingParenthesisOffset,
+  indentationWidth,
+  lineForOffset,
+  nextCodeOffset,
+  startsWithWord,
+} from './offsets.ts';
+import type { AddedLine } from '../shared/added-lines.ts';
+import type { RuleViolation } from './model.ts';
 
-const BANNED_ALTERNATION = 'data|info|temp|tmp|result|obj|val|x|arr';
+const BANNED_ALTERNATION = 'arr|info|obj|temp|tmp|val|x';
 const CONTROL_HEADER = /\b(?:if|else\s+if|for|while)\s*\(/g;
 const ELSE_KEYWORD = /\belse\b/g;
 const PYTHON_INLINE_SUITE =
@@ -68,6 +79,9 @@ const EXPLICIT_ANY_PATTERNS: readonly RegExp[] = [
 const SUPPRESSED_TYPE_ERRORS =
   /(?:^|\s)(?:\/\/|\/\*)\s*@ts-(?:ignore|nocheck)\b/;
 
+const FOCUSED_TEST =
+  /(?:^|[^\w.$])(?:it|test|describe|context|suite)\.only\s*\(|(?:^|[^\w.$])(?:fit|fdescribe|fcontext)\s*\(/;
+
 const TYPE_ALIAS = /\btype\s+[$\w]+(?:\s*<[^;=]*>)?\s*=/g;
 const ANY_TOKEN = /\bany\b/g;
 
@@ -81,12 +95,16 @@ const FUNCTION_PARAMS: readonly RegExp[] = [
 export function evaluateAddedLines(
   language: LanguageId,
   lines: readonly AddedLine[],
-  options: { readonly structural?: boolean } = {},
+  options: {
+    readonly structural?: boolean;
+    readonly testFile?: boolean;
+  } = {},
 ): RuleViolation[] {
   const violations: RuleViolation[] = [];
   const joined = lines.map((added) => added.text).join('\n');
   const code = maskNonCode(joined, language);
   const includeStructural = options.structural !== false;
+  const includeFocusedTests = options.testFile === true;
   const codeLines = code.split('\n');
   const usesBracedConditionals = supportsBracedConditionals(language);
   const usesExplicitAny = supportsExplicitAny(language);
@@ -124,6 +142,9 @@ export function evaluateAddedLines(
     collectClearNames(codeLine, violations);
     collectComments(commentLine, violations);
     collectDebugArtifacts(language, codeLine, violations);
+    if (includeFocusedTests) {
+      collectFocusedTests(codeLine, violations);
+    }
   }
 
   if (includeStructural) {
@@ -136,6 +157,7 @@ export function evaluateContextualChange(
   language: LanguageId,
   source: string,
   added: readonly AddedLine[],
+  options: { readonly testFile?: boolean } = {},
 ): RuleViolation[] {
   const normalizedSource = source.replaceAll('\r\n', '\n');
   const addedLineNumbers = new Set(added.map((line) => line.line));
@@ -149,7 +171,10 @@ export function evaluateContextualChange(
     text: commentLines[line.line - 1] ?? '',
   }));
   return dedupe([
-    ...evaluateAddedLines(language, contextualAdded, { structural: false }),
+    ...evaluateAddedLines(language, contextualAdded, {
+      structural: false,
+      testFile: options.testFile,
+    }),
     ...structuralFindings(language, normalizedSource, masked, addedLineNumbers),
   ]);
 }
@@ -373,47 +398,6 @@ function pythonIndentedBlock(
   return { statements, endLine };
 }
 
-function indentationWidth(line: string): number {
-  let width = 0;
-  for (const character of line) {
-    if (character === ' ') {
-      width += 1;
-    } else if (character === '\t') {
-      width += 4;
-    } else {
-      break;
-    }
-  }
-  return width;
-}
-
-function addedLineInSpan(
-  code: string,
-  addedLineNumbers: ReadonlySet<number>,
-  start: number,
-  end: number,
-): number | undefined {
-  const startLine = lineNumberAt(code, start);
-  const endLine = lineNumberAt(code, Math.max(start, end - 1));
-  for (let line = startLine; line <= endLine; line += 1) {
-    if (addedLineNumbers.has(line)) {
-      return line;
-    }
-  }
-  return undefined;
-}
-
-function lineNumberAt(code: string, offset: number): number {
-  let line = 1;
-  const limit = Math.min(offset, code.length);
-  for (let index = 0; index < limit; index += 1) {
-    if (code.charCodeAt(index) === 10) {
-      line += 1;
-    }
-  }
-  return line;
-}
-
 function violation(
   ruleId: RuleId,
   message: string,
@@ -624,6 +608,22 @@ function collectDebugArtifacts(
   }
 }
 
+function collectFocusedTests(
+  added: AddedLine,
+  violations: RuleViolation[],
+): void {
+  if (!FOCUSED_TEST.test(added.text)) {
+    return;
+  }
+  violations.push(
+    violation(
+      'focused-tests',
+      '[focused-tests] Remove .only or a focused test call so the whole suite runs.',
+      added.line,
+    ),
+  );
+}
+
 function collectExplicitAny(
   codeLine: AddedLine,
   violations: RuleViolation[],
@@ -739,63 +739,6 @@ function collectSuppressedTypeErrors(
       commentLine.line,
     ),
   );
-}
-
-function closingParenthesisOffset(
-  code: string,
-  openingOffset: number,
-): number | undefined {
-  let depth = 0;
-  for (let index = openingOffset; index < code.length; index += 1) {
-    const character = code[index];
-    if (character === '(') {
-      depth += 1;
-      continue;
-    }
-    if (character !== ')') {
-      continue;
-    }
-    depth -= 1;
-    if (depth === 0) {
-      return index;
-    }
-  }
-  return undefined;
-}
-
-function nextCodeOffset(code: string, offset: number): number | undefined {
-  for (let index = offset; index < code.length; index += 1) {
-    const character = code[index] ?? '';
-    const isWhitespace = /\s/.test(character);
-    if (!isWhitespace) {
-      return index;
-    }
-  }
-  return undefined;
-}
-
-function startsWithWord(code: string, offset: number, word: string): boolean {
-  const startsAtOffset = code.startsWith(word, offset);
-  if (!startsAtOffset) {
-    return false;
-  }
-  const following = code[offset + word.length] ?? '';
-  const isWordCharacter = /[A-Za-z0-9_$]/.test(following);
-  return following.length === 0 || !isWordCharacter;
-}
-
-function lineForOffset(
-  joined: string,
-  lines: readonly AddedLine[],
-  offset: number,
-): number {
-  let lineIndex = 0;
-  for (let index = 0; index < offset; index += 1) {
-    if (joined.charCodeAt(index) === 10) {
-      lineIndex += 1;
-    }
-  }
-  return lines[lineIndex]?.line ?? lines.at(-1)?.line ?? 0;
 }
 
 function dedupe(violations: readonly RuleViolation[]): RuleViolation[] {

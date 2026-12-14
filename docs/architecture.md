@@ -20,11 +20,15 @@ registration function with an `ExtensionAPI`. The manifest wires this up:
 
 Helper files inside an extension folder (`.ts` modules) are not extensions;
 only `index.ts` is an entry point. `extensions/shared/` has no entry point and
-holds the file-tool path rules and the missing-file read that guards share with
-Pi's built-in file tools, the end-of-run steer rules the review and the offer
-share, the `sideroom:review-note` event Jev emits for the review, plus the
-prompt-cache contract test that loads every extension. Tests never sit directly
-in `extensions/`, because Pi loads every top-level `.ts` file there.
+holds what two or more extensions must agree on: the file-tool path rules and
+the missing-file read Pi's built-in file tools share, the source and test path
+predicates, the path-to-language decision, both added-line comparisons, the
+end-of-run steer rules the review,
+the rules guard, the todo guards and Jev share, the `sideroom:review-note` and
+`sideroom:rules-status` events, the todo widget refresh channel, the tool-text
+voice note, the zero-config settings, plus the prompt-cache and packaged-skill
+contract tests. Tests never sit directly in `extensions/`, because Pi loads
+every top-level `.ts` file there.
 
 ```text
 extensions/
@@ -36,11 +40,10 @@ extensions/
   guidelines/     sideroom_guidelines, pre-edit gate and review steer
   monorepo-skills/ trusted child-folder skill discovery
   rules/          added-line rule checks
-  done/           passive check observation and coverage supplements
   persona/        single built-in voice
   jev/            optional Jev semantic review
   explain/        final-response walkthrough invitation
-  shared/         file-tool paths, end-of-run steer rules, the review-note event, prompt-cache test
+  shared/         cross-extension contracts, settings, prompt-cache and skill tests
 assets/artifacts/GUIDELINES_TEMPLATE.md   canonical rule seed
 skills/           packaged agent skills and language guides
 scripts/          repository-only tooling (not shipped)
@@ -61,23 +64,29 @@ Each tool follows the same split so pure logic can be tested without Pi:
 | `ui.ts` | TUI rendering: widgets, overlays, and custom screens. |
 
 `ask` has no session state and therefore no `session.ts`/`guards.ts`; it adds
-`selection.ts` for the multiple-selection reducer. `rules` and `done` are pure
-guards without a tool. `persona` persists no profile state, so it ships
-`catalog.ts`, `checks.ts`, and `guard.ts` instead of `session.ts` or `ui.ts`.
+`selection.ts` for the multiple-selection reducer and `state.ts` for the
+questionnaire reducer the view feeds with intents. Extensions otherwise depend
+only on `extensions/shared/`; the one deliberate exception is `jev` reusing
+`parseAskParams` and `parseTodoParams`, so a reviewed question cannot drift from
+the contract the tool enforces. `rules` is a pure guard without a tool. `persona` persists no profile state, so it ships
+`prompt.ts` and `index.ts` instead of `session.ts` or `ui.ts`.
 `monorepo-skills` has no tool or state: `scan.ts` owns discovery, `flags.ts`
 owns the CLI disable check, and `prompt.ts` owns its static prompt note.
 `guidelines` registers `sideroom_guidelines`: `execute.ts` loads complete
 packaged documents selected by `catalog.ts`. `guard.ts` accepts successful
-complete tool deliveries or full `read` calls, and `review.ts` owns the one-shot
-review steer. Pending tool receipts and loaded-document state stay in memory
-and reset on session start, a new run, or compaction. `jev` has no tool and no persisted state: `client.ts` owns the
-single HTTP call, `workflow.ts` bounded questionnaire/completion requests and
+complete tool deliveries or full `read` calls, gates only targets that have a
+language guide, and `review.ts` owns the signal-driven
+review steer. Pending tool receipts stay in memory; loaded documents survive a
+new run and reset on session start, branch navigation, or compaction. `jev` has no tool and no persisted state: `client.ts` owns the
+single HTTP call, `context.ts` the direct-import context, `imports.ts` the
+module paths a body imports, `workflow.ts` bounded questionnaire/completion requests and
 observed evidence, `key.ts` the owner-only key file, and `ui.ts` the masked `F10`
 screen.
 
 `research` registers one optional parent tool. `agent.ts` creates an in-memory
-agent with the parent model registry and only bounded project and Git tools.
-`reader.ts` owns Linux path opening, `evidence.ts` file fingerprints,
+agent with the parent model registry and only bounded project and Git tools,
+executed in parallel.
+`reader.ts` owns Linux path opening and the bounded directory search, `evidence.ts` file fingerprints,
 `reconcile.ts` unverified findings, and `workflow.ts` the cooperative deadline
 and partial results. `execute.ts` combines the report, Git revision and usage;
 `output.ts` bounds what the tool returns. Its result details travel with the
@@ -91,15 +100,14 @@ Extensions subscribe through `pi.on(event, handler)`. The events Sideroom uses:
 
 | Event | Used by | Purpose |
 | --- | --- | --- |
-| `input` | todo, rules, done, guidelines, jev | Reset per-turn state on a real user prompt (`source: 'interactive'` or `'rpc'`). `todo`, `guidelines`, and `jev` reset only when the prompt arrives while the agent is idle, so a message typed during a run does not re-arm them; `jev` clears its per-turn dedup set and its rate-limit pause; a steer or `session_start` does not re-arm. |
-| `tool_call` | guidelines, rules, done, persona, jev | Inspect a call before it runs. Return `{ block: true, reason }` to reject it. `persona` reads only added artifact lines, never tool arguments. `jev` records the added lines here, because a `write` erases the previous content, for project files in a supported language; deletion-only results invalidate cached completion evidence without requesting a code review. |
-| `tool_result` | todo, modified-files, guidelines, rules, done, jev | Observe results. May append content for `rules` warnings, record reads, arm the `guidelines` review steer, note a successful mutation, or ask `jev` for a semantic review, whose findings go to the `guidelines` review on `sideroom:review-note` instead of the tool result. |
+| `input` | todo, rules, guidelines, jev | Reset per-turn state on a real user prompt (`source: 'interactive'` or `'rpc'`). `todo`, `guidelines`, and `jev` reset only when the prompt arrives while the agent is idle, so a message typed during a run does not re-arm them; `jev` clears its per-turn dedup set and its rate-limit pause; a steer or `session_start` does not re-arm. |
+| `tool_call` | guidelines, rules, jev | Inspect a call before it runs. Return `{ block: true, reason }` to reject it. `jev` records the added lines here, because a `write` erases the previous content, for project files in a supported language; deletion-only results invalidate cached completion evidence without requesting a code review. |
+| `tool_result` | todo, modified-files, guidelines, rules, jev | Observe results. May append content for `rules` warnings, record reads, arm the `guidelines` review steer, note a successful mutation, or ask `jev` for a semantic review, whose findings go to the `guidelines` review on `sideroom:review-note` instead of the tool result. |
 | `turn_end` | jev | Inspect the finished turn; `jev` drops calls another extension blocked, which never reach `tool_result`. |
-| `message_end` | persona | Retain a correction only for the latest successful final assistant response; clear superseded corrections. |
-| `agent_before_settle` | guidelines, persona | Quiet completed boundary after retries and compaction recovery. Priority is review, then final-reply style. One necessary stage requests continuation, preserving earlier entries; pending style and coverage notices can join it through `sideroom:settle-supplement`. Done never requests continuation. Aborts, errors, pending messages and earlier continuations postpone work without consuming it. |
+| `agent_before_settle` | guidelines | Quiet completed boundary after retries and compaction recovery. Waits for registered background reviews, then selects one necessary continuation while preserving earlier entries. Aborts, errors, pending messages and earlier continuations postpone work without consuming it. |
 | `resources_discover` | monorepo-skills | Returns trusted child-folder skill paths before Pi rebuilds the system prompt. |
 | `before_agent_start` | todo, guidelines, monorepo-skills, persona, explain | `todo` returns `{ message }` with the board block; the others return `{ systemPrompt }` with static reminders. |
-| `session_start`, `session_tree`, `session_compact` | todo, modified-files, guidelines, persona, jev | Rebuild and redraw state after load, branch navigation, or compaction; `persona` publishes its footer status; `jev` resets its session call count, drops recorded calls and its dedup set, and republishes its status; `guidelines` clears its read state and its review-steer flags on `session_start`. |
+| `session_start`, `session_tree`, `session_compact` | todo, modified-files, guidelines, persona, jev | Rebuild and redraw state after load, branch navigation, or compaction; `persona` publishes its footer status; `jev` resets its session call count, drops recorded calls and its dedup set, and republishes its status; `guidelines` clears its read state and its review-steer flags on `session_start` and clears its read state on branch navigation and compaction. |
 
 `before_agent_start` appends a reminder to `systemPrompt` for `guidelines`,
 `persona`, and `explain`, plus a location-preference note when `monorepo-skills`
@@ -108,7 +116,8 @@ while the agent works, and a system prompt that changes invalidates the cached
 prefix of the whole request, so `todo` sends the block as a `custom` message
 and only when it differs from the last one it sent. The guidelines guard also
 resets its read state on `session_compact` because a summary can drop the
-loaded guides from context mid-run.
+loaded guides from context mid-run, and on `session_tree` because another branch
+never loaded them.
 
 ## Session persistence
 
@@ -161,8 +170,6 @@ and an inferred DOM origin.
 | visual-context | `sideroom-visual-context` |
 | visual project associations | `sideroom-visual-projects` |
 | todo reminder type | `sideroom-todo-reminder` |
-| coverage supplement type | `sideroom-missing-test-notice` |
-| persona steer type and status key | `sideroom-persona-steer`, `sideroom-persona` |
 | jev status key | `sideroom-jev` |
 | guidelines review steer type | `sideroom-guidelines-review` |
 
@@ -184,7 +191,8 @@ pi.events.emit('sideroom:todo-widget-refreshed', ctx);
 ```
 
 `modified-files` subscribes and reapplies its widget in response; that channel
-lives in `extensions/todo/session.ts` as `TODO_WIDGET_REFRESH_EVENT`.
+lives in `extensions/shared/widget-refresh.ts`, so neither widget imports the
+other's session module.
 
 `jev` emits a note on a second channel after a request returns a finding:
 
@@ -218,18 +226,11 @@ failed edits and closed boards do not trigger board reminders.
 Necessary end-of-run work appends hidden `custom_message` entries on
 `agent_before_settle` with `continue: true`. The shared settle guard accepts
 only completed runs with no queued messages or earlier continuation, waits
-for registered background reviews in every load order, then preserves
-earlier entries, and uses `sideroom:settle-priority` to select review, then
-pending final-response style. Done never selects a continuation. Review queries
-its observed check through `sideroom:check-status` and reuses green results
-unless a later mutation makes them stale. Late semantic notes still
-receive their bounded review follow-up.
-
-Once a necessary continuation is selected, `sideroom:settle-supplement`
-collects pending style corrections and test-coverage notices into that same
-continuation; coverage notices never open one on their own. The event bus handles
-every extension loading order and isolates Pi sessions. Turn state resets only
-on idle user input.
+for registered background reviews in every load order, preserves earlier
+entries, and uses `sideroom:settle-priority` to order review stages. Late
+semantic notes still receive their bounded review follow-up. The event bus
+handles every extension loading order and isolates Pi sessions. Turn state
+resets only on idle user input.
 
 Explain uses a fixed system-prompt reminder instead of the settle mechanism.
 After meaningful work, review and checks, the agent may append a short invitation
@@ -241,11 +242,9 @@ extra continuation. Only explicit user acceptance permits scope clarification.
 `ask` and `todo propose` need a terminal. They check `ctx.mode === 'tui'` and
 otherwise return an explicit error that names the missing interactive window
 and the next step: ask in ordinary conversation, or use `todo update`.
-`todo update`, `guidelines`, `monorepo-skills`, `rules`, `done`, `persona`, and
-`jev` work in every mode. Persona blocking and
-steering stay active where there is no UI, and only the footer status is
-skipped; `jev` reviews in every mode, and only its `F10` key screen needs the
-terminal.
+`todo update`, `guidelines`, `monorepo-skills`, `rules`, `persona`, and
+`jev` work in every mode. `jev` reviews in every mode, and only its `F10` key
+screen needs the terminal.
 
 `explain` works in every mode. Its optional invitation is ordinary final-response
 text. After explicit acceptance, scope clarification uses `sideroom_ask` only
@@ -288,7 +287,6 @@ are also part of the published package.
 | Skill | Role |
 | --- | --- |
 | `sideroom-guidelines` | The 20-rule contract and per-language guides. |
-| `sideroom-persona` | The single voice contract: Do/Don't table, plain-language bar, the scope that includes tool-written text and fixed package messages, and enforcement boundaries. |
 | `sideroom-grill` | Interviews a fuzzy plan in `sideroom_ask` rounds. |
 | `sideroom-architecture` | Surfaces the architectural decisions a change forces so they are asked, not assumed. |
 | `sideroom-codebase-design` | Surveys codebase friction, designs module improvements, and plans growth and migration in text. |

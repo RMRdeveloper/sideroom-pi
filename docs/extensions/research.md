@@ -18,12 +18,23 @@ same project cannot run at the same time. The call returns a start acknowledgeme
 
 The researcher runs only in a trusted project on Linux or WSL with
 `/proc/self/fd`. It can list directories, read project files, search literal
-text in specified files, and inspect a current file's diff against HEAD or up
-to ten commit subjects. Git commands are fixed; there is no general shell,
+text in specified files, search literal text across one project directory, and
+inspect a current file's diff against HEAD or up to ten commit subjects. Git
+commands are fixed; there is no general shell,
 file mutation tool, test runner, nested agent or user questionnaire. Direct
-`.git` access and symbolic links are blocked.
+`.git` access and symbolic links are blocked. The five read-only tools declare
+parallel execution, so one tool turn can list, search and read at once instead
+of serialising every call.
 
-The model decides which project files are relevant. **Hidden files, ignored
+The model decides which project files are relevant. `research_grep` walks one
+relative directory, loading ancestor and nested `.gitignore` files as it
+descends and skipping `.git`, dependency and build folders, symbolic links,
+binary files, and files larger than 64 KB. It shows up to five matches per file
+and stops after 200 files or 50 matches, saying which file or directory listing
+it shortened and what it did not reach, so a directory-wide search costs one
+tool call instead of a listing plus a hand-written list of paths.
+
+**Hidden files, ignored
 files and files with sensitive names are not automatically excluded.** Their
 contents can be sent to the configured model provider. Do not run research in
 a project containing credentials or sensitive material that the provider must

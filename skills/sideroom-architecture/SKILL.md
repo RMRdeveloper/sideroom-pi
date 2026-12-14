@@ -1,7 +1,6 @@
 ---
 name: sideroom-architecture
-description: "Resolve an architectural choice before code: boundaries, data ownership, contracts, failure, operations, cost. Use when a change forces one the repository has not settled."
-whenToUse: Use when a change introduces or alters module boundaries, data ownership, integration contracts, failure behavior, operations, or lock-in. Do not use for general product scoping (use sideroom-grill) or scanning existing code for refactoring candidates (use sideroom-improve-architecture).
+description: "Resolve an unsettled architectural choice before code: boundaries, data ownership, contracts, failure, operations, or cost. Use when a change forces one; not for product scoping (sideroom-grill) or codebase scans (sideroom-improve-architecture)."
 license: MIT
 metadata:
   author: RMRdeveloper
@@ -10,7 +9,8 @@ metadata:
 # Sideroom architecture
 
 Name the architectural decisions a change forces, and settle the ones that matter
-before the code picks them by default.
+before the code picks them by default. This skill settles decisions and delegates
+qualifying ADRs; it does not implement code on its own.
 
 ## What counts
 

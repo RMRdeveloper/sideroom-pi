@@ -1,7 +1,6 @@
 ---
 name: sideroom-guidelines
-description: Load the coding contract and the language guide before any write or edit. Covers Java, PHP/Laravel, JavaScript, TypeScript, Python, Go and Rust.
-whenToUse: User-facing reference for the coding contract. Models load it through the sideroom_guidelines tool before any write or edit rather than invoking this skill directly.
+description: "Coding contract and language guides for Java, PHP/Laravel, JavaScript, TypeScript, Python, Go, and Rust. Models load it through sideroom_guidelines before any write or edit rather than invoking this skill directly."
 disable-model-invocation: true
 license: MIT
 metadata:
@@ -10,14 +9,15 @@ metadata:
 
 # Sideroom guidelines
 
-Load this contract before the first `write` or `edit` of a run. It is what unlocks the
+Load this contract before the first `write` or `edit` of a gated source file. It is what unlocks the
 mutation tools.
 
 Call `sideroom_guidelines` with the target file's `path` (or `paths` for several files):
 it returns this contract, the matching language guide, and any project-local extension
 under `.pi/sideroom/` when the project is trusted. A full `read` of the packaged files
-also unlocks mutations in Pi. Load each additional target language before editing it,
-and reload on a new turn or after compaction.
+also unlocks mutations in Pi. Load each additional target language before editing it;
+loaded guides stay active for the session and only need reloading after compaction,
+a branch change, or a new session.
 
 ## Operating rules
 

@@ -1,7 +1,6 @@
 ---
 name: sideroom-domain-modeling
-description: Sharpen ambiguous domain terms into glossary entries in CONTEXT.md, and record a decision as an ADR when it is hard to reverse.
-whenToUse: Use mid-conversation when a domain term is ambiguous, overloaded, or conflicts with the glossary, or when deciding whether to record an ADR. Do not use for an unattended brownfield codebase scan (use sideroom-domain-scaffold).
+description: "Sharpen ambiguous or conflicting domain terms into glossary entries in CONTEXT.md and offer an ADR when a decision is hard to reverse. Use mid-conversation; not for unattended brownfield codebase scans (use sideroom-domain-scaffold)."
 license: MIT
 metadata:
   author: RMRdeveloper

@@ -4,7 +4,6 @@ import type {
   AgentBeforeSettleEventResult,
   ExtensionAPI,
 } from '@earendil-works/pi-coding-agent';
-import { registerCheckStatus } from '../shared/check-status.ts';
 import {
   DEFAULT_SIDEROOM_SETTINGS,
   type SideroomSettings,
@@ -16,14 +15,15 @@ import {
 import { registerRulesStatus } from '../shared/rules-status.ts';
 import registerGuidelines from './index.ts';
 import {
+  collectReviewSignals,
   createReviewState,
-  formatCheckNote,
   markReviewSteered,
   pendingReviewSteer,
   REVIEW_NOTES_STEER,
   REVIEW_STEER,
   REVIEW_STEER_TYPE,
   resetReviewTurn,
+  shouldFireCodeReview,
   shouldReview,
 } from './review.ts';
 
@@ -51,8 +51,23 @@ const EARLIER_ENTRY = {
   display: false,
 };
 
+const REVIEW_THRESHOLDS = {
+  nonTrivialSourceLines: 15,
+  unreviewedDiffLines: 80,
+  unreviewedDiffFiles: 3,
+} as const;
+
+const ALWAYS_REVIEW_SETTINGS: SideroomSettings = {
+  ...DEFAULT_SIDEROOM_SETTINGS,
+  review: {
+    ...DEFAULT_SIDEROOM_SETTINGS.review,
+    skipWhenVerified: false,
+  },
+};
+
 function register(
-  settings: SideroomSettings = DEFAULT_SIDEROOM_SETTINGS,
+  settings: SideroomSettings = ALWAYS_REVIEW_SETTINGS,
+  hasTests = true,
 ): Harness {
   const handlers = new Map<string, EventHandler>();
   const bus = new Map<string, BusHandler[]>();
@@ -82,7 +97,10 @@ function register(
     registerTool() {},
     getActiveTools: () => ['read', 'edit', 'write'],
   } as unknown as ExtensionAPI;
-  registerGuidelines(api, { loadSettings: () => settings });
+  registerGuidelines(api, {
+    loadSettings: () => settings,
+    hasTestSetup: () => hasTests,
+  });
   return { api, handlers, bus, steers: [] };
 }
 
@@ -150,42 +168,6 @@ function input(
 ): void {
   handlerOf(harness, 'input')({ source, streamingBehavior } as never);
 }
-
-test('names passed, failed, and undetectable checks, and stays quiet otherwise', () => {
-  assert.match(
-    formatCheckNote({
-      command: 'npm run check',
-      green: true,
-      outcome: 'passed',
-    }),
-    /npm run check.*passed after the latest successful file mutation/,
-  );
-  assert.match(
-    formatCheckNote({
-      command: 'npm run check',
-      green: false,
-      outcome: 'failed',
-    }),
-    /Last check failed: `npm run check`/,
-  );
-  assert.match(
-    formatCheckNote({
-      command: undefined,
-      green: false,
-      outcome: 'unknown',
-    }),
-    /could not be detected/,
-  );
-  assert.equal(formatCheckNote(undefined), '');
-  assert.equal(
-    formatCheckNote({
-      command: 'npm run check',
-      green: false,
-      outcome: 'not-run',
-    }),
-    '',
-  );
-});
 
 test('appends one hidden review with changed files and continues after a mutation settles', async () => {
   const harness = register();
@@ -289,7 +271,11 @@ test('re-arms at most up to maxPasses when review edits files and never loops wi
 test('respects review.maxPasses = 1 when configured', async () => {
   const harness = register({
     ...DEFAULT_SIDEROOM_SETTINGS,
-    review: { maxPasses: 1, skipWhenVerified: false },
+    review: {
+      maxPasses: 1,
+      skipWhenVerified: false,
+      ...REVIEW_THRESHOLDS,
+    },
   });
   mutate(harness);
   await settle(harness);
@@ -301,7 +287,11 @@ test('respects review.maxPasses = 1 when configured', async () => {
 test('does not reset the review pass budget on streaming or extension input', async () => {
   const harness = register({
     ...DEFAULT_SIDEROOM_SETTINGS,
-    review: { maxPasses: 1, skipWhenVerified: false },
+    review: {
+      maxPasses: 1,
+      skipWhenVerified: false,
+      ...REVIEW_THRESHOLDS,
+    },
   });
   mutate(harness);
   await settle(harness);
@@ -321,7 +311,11 @@ test('does not reset the review pass budget on streaming or extension input', as
 test('re-arms after an idle user prompt and a new mutation', async () => {
   const harness = register({
     ...DEFAULT_SIDEROOM_SETTINGS,
-    review: { maxPasses: 1, skipWhenVerified: false },
+    review: {
+      maxPasses: 1,
+      skipWhenVerified: false,
+      ...REVIEW_THRESHOLDS,
+    },
   });
   mutate(harness);
   await settle(harness);
@@ -398,13 +392,12 @@ test('pulls buffered Jev notes at settle and confirms delivery', async () => {
 test('skips review continuation when skipWhenVerified is enabled and everything is clean and green', async () => {
   const harness = register({
     ...DEFAULT_SIDEROOM_SETTINGS,
-    review: { maxPasses: 2, skipWhenVerified: true },
+    review: {
+      maxPasses: 2,
+      skipWhenVerified: true,
+      ...REVIEW_THRESHOLDS,
+    },
   });
-  registerCheckStatus(harness.api, () => ({
-    command: 'npm run check',
-    green: true,
-    outcome: 'passed',
-  }));
   registerRulesStatus(harness.api, () => ({
     degradedRules: [],
     openNotes: [],
@@ -417,13 +410,12 @@ test('skips review continuation when skipWhenVerified is enabled and everything 
 test('still sends review when skipWhenVerified is enabled but open mechanical notes exist', async () => {
   const harness = register({
     ...DEFAULT_SIDEROOM_SETTINGS,
-    review: { maxPasses: 2, skipWhenVerified: true },
+    review: {
+      maxPasses: 2,
+      skipWhenVerified: true,
+      ...REVIEW_THRESHOLDS,
+    },
   });
-  registerCheckStatus(harness.api, () => ({
-    command: 'npm run check',
-    green: true,
-    outcome: 'passed',
-  }));
   registerRulesStatus(harness.api, () => ({
     degradedRules: [],
     openNotes: [{ target: 'src/example.ts', rules: ['Debug artifacts'] }],
@@ -505,24 +497,29 @@ test('a workflow note alone starts one evidence-based review', async () => {
   assert.equal(pendingReviewSteer(state), undefined);
 });
 
-test('shouldReview requires a mutation and respects maxPasses', async () => {
+test('shouldReview requires a code mutation and respects maxPasses', async () => {
   const state = createReviewState();
   assert.equal(shouldReview(state), false);
 
   state.mutated = true;
   state.mutatedSinceReview = true;
+  assert.equal(shouldReview(state), false);
+
+  state.mutatedCode = true;
+  state.mutatedCodeSinceReview = true;
   assert.equal(shouldReview(state), true);
 
   markReviewSteered(state);
   assert.equal(shouldReview(state), false);
 
-  state.mutatedSinceReview = true;
+  state.mutatedCodeSinceReview = true;
   assert.equal(shouldReview(state, 2), true);
   assert.equal(shouldReview(state, 1), false);
 
   resetReviewTurn(state);
   assert.equal(shouldReview(state), false);
   assert.equal(state.mutated, false);
+  assert.equal(state.mutatedCode, false);
   assert.equal(state.steeredThisTurn, false);
   assert.equal(state.reviewPasses, 0);
 });
@@ -569,4 +566,211 @@ test('a late workflow note preserves the task-review contract without code chang
   markReviewSteered(state, { countPass: false });
   state.notes.push('Further advisory note');
   assert.equal(pendingReviewSteer(state), undefined);
+});
+
+const SIGNALS_OFF = {
+  hasActionableRuleIssues: false,
+  hasJevNotes: false,
+  missingTestsForNonTrivialSource: false,
+  largeDiffWithoutJev: false,
+} as const;
+
+const VERIFIED_SETTINGS = {
+  ...DEFAULT_SIDEROOM_SETTINGS.review,
+  skipWhenVerified: true,
+};
+
+test('fires a code review as soon as one signal is present', () => {
+  assert.equal(shouldFireCodeReview(SIGNALS_OFF, VERIFIED_SETTINGS), false);
+  for (const signal of Object.keys(SIGNALS_OFF)) {
+    assert.equal(
+      shouldFireCodeReview({ ...SIGNALS_OFF, [signal]: true }, VERIFIED_SETTINGS),
+      true,
+      signal,
+    );
+  }
+  assert.equal(
+    shouldFireCodeReview(SIGNALS_OFF, {
+      ...VERIFIED_SETTINGS,
+      skipWhenVerified: false,
+    }),
+    true,
+  );
+});
+
+test('reads the signals from the state, test setup and mechanical notes', () => {
+  const state = createReviewState();
+  state.mutatedCode = true;
+  state.sourceFiles.add('src/a.ts');
+  state.addedSourceLines = 20;
+
+  const signals = collectReviewSignals({
+    state,
+    hasTests: true,
+    rulesStatus: { degradedRules: [], openNotes: [] },
+    hasJevNotes: false,
+    settings: VERIFIED_SETTINGS,
+  });
+  assert.deepEqual(signals, {
+    hasActionableRuleIssues: false,
+    hasJevNotes: false,
+    missingTestsForNonTrivialSource: true,
+    largeDiffWithoutJev: false,
+  });
+
+  state.mutatedTest = true;
+  state.sourceFiles.add('src/b.ts');
+  state.sourceFiles.add('src/c.ts');
+  const withTests = collectReviewSignals({
+    state,
+    hasTests: false,
+    rulesStatus: { degradedRules: ['Clear names'], openNotes: [] },
+    hasJevNotes: true,
+    settings: VERIFIED_SETTINGS,
+  });
+  assert.equal(withTests.missingTestsForNonTrivialSource, false);
+  assert.equal(withTests.largeDiffWithoutJev, false);
+  assert.equal(withTests.hasActionableRuleIssues, true);
+});
+
+test('closes without a review when everything is verified and clean', async () => {
+  const harness = register({ ...VERIFIED_SETTINGS_OWNER });
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: [],
+    openNotes: [],
+  }));
+  mutate(harness, false, 'README.md');
+  await settle(harness);
+  assert.deepEqual(harness.steers, []);
+});
+
+const VERIFIED_SETTINGS_OWNER: SideroomSettings = {
+  ...DEFAULT_SIDEROOM_SETTINGS,
+  review: VERIFIED_SETTINGS,
+};
+
+test('asks for test coverage when a non-trivial source change added none', async () => {
+  const harness = register(VERIFIED_SETTINGS_OWNER, true);
+  const content = Array.from(
+    { length: 20 },
+    (_, index) => `const value${String(index)} = ${String(index)};`,
+  ).join('\n');
+  handlerOf(harness, 'tool_call')(
+    {
+      toolName: 'write',
+      toolCallId: 't1',
+      input: { path: 'src/feature.ts', content },
+    } as never,
+    { cwd: process.cwd() } as never,
+  );
+  mutate(harness, false, 'src/feature.ts');
+  await settle(harness);
+
+  assert.equal(harness.steers.length, 1);
+  assert.match(steerText(harness, 0), /changed no test file/);
+});
+
+test('reviews a wide change with no semantic notes', async () => {
+  const harness = register(VERIFIED_SETTINGS_OWNER, false);
+  for (const path of ['src/a.ts', 'src/b.ts', 'src/c.ts']) {
+    mutate(harness, false, path);
+  }
+  await settle(harness);
+
+  assert.equal(harness.steers.length, 1);
+  assert.match(steerText(harness, 0), /without a semantic review/);
+});
+
+test('a close without a review does not spend a pass', async () => {
+  const harness = register(
+    {
+      ...VERIFIED_SETTINGS_OWNER,
+      review: { ...VERIFIED_SETTINGS, maxPasses: 1 },
+    },
+    false,
+  );
+  let openNotes: { target: string; rules: string[] }[] = [];
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: [],
+    openNotes,
+  }));
+
+  mutate(harness);
+  await settle(harness);
+  assert.equal(harness.steers.length, 0);
+
+  openNotes = [{ target: 'src/example.ts', rules: ['Debug artifacts'] }];
+  mutate(harness);
+  await settle(harness);
+  assert.equal(harness.steers.length, 1);
+});
+
+test('does not add a second pass when the correction cleared all signals', async () => {
+  const harness = register(
+    {
+      ...VERIFIED_SETTINGS_OWNER,
+      review: { ...VERIFIED_SETTINGS, maxPasses: 2 },
+    },
+    false,
+  );
+  let openNotes: { target: string; rules: string[] }[] = [
+    { target: 'src/example.ts', rules: ['Debug artifacts'] },
+  ];
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: [],
+    openNotes,
+  }));
+  mutate(harness);
+  await settle(harness);
+  assert.equal(harness.steers.length, 1);
+
+  openNotes = [];
+  mutate(harness);
+  await settle(harness);
+  assert.equal(harness.steers.length, 1);
+});
+
+test('arms review on test-only edits when a test rule note is open', async () => {
+  const harness = register(VERIFIED_SETTINGS_OWNER, true);
+  registerRulesStatus(harness.api, () => ({
+    degradedRules: [],
+    openNotes: [{ target: 'src/app.test.ts', rules: ['Focused tests'] }],
+  }));
+  mutate(harness, false, 'src/app.test.ts');
+  await settle(harness);
+
+  assert.equal(harness.steers.length, 1);
+  assert.match(steerText(harness, 0), /Focused tests/);
+});
+
+test('skips the wide-diff signal when thresholds are zero or Jev reviewed the files cleanly', async () => {
+  const state = createReviewState();
+  state.mutatedCode = true;
+  state.sourceFiles.add('src/a.ts');
+  state.addedSourceLines = 200;
+
+  const disabled = collectReviewSignals({
+    state,
+    hasTests: false,
+    rulesStatus: { degradedRules: [], openNotes: [] },
+    hasJevNotes: false,
+    settings: {
+      ...VERIFIED_SETTINGS,
+      unreviewedDiffFiles: 0,
+      unreviewedDiffLines: 0,
+    },
+  });
+  assert.equal(disabled.largeDiffWithoutJev, false);
+
+  const harness = register(VERIFIED_SETTINGS_OWNER, false);
+  registerJevNotesChannel(harness.api, {
+    hasPending: () => false,
+    hasReviewed: (files) => files.length === 3,
+    pull: () => ({ text: undefined, confirmDelivered: () => {} }),
+  });
+  for (const path of ['src/a.ts', 'src/b.ts', 'src/c.ts']) {
+    mutate(harness, false, path);
+  }
+  await settle(harness);
+  assert.deepEqual(harness.steers, []);
 });

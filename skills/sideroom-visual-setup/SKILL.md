@@ -1,7 +1,6 @@
 ---
 name: sideroom-visual-setup
-description: "Enable, review, or troubleshoot precise Sideroom visual context in a web project, including child projects and development servers in Docker. Use for requests such as 'Activa el contexto visual preciso'; not for ordinary UI changes or browser automation."
-whenToUse: Use when enabling, reviewing, or troubleshooting precise browser-to-source compiler locations in a web project with sideroom_visual_setup. Do not use for ordinary UI changes or browser automation.
+description: "Enable, review, or troubleshoot precise Sideroom browser-to-source locations in a web project using sideroom_visual_setup, including child projects and Docker dev servers. Not for ordinary UI changes or browser automation."
 license: MIT
 metadata:
   author: RMRdeveloper
@@ -32,10 +31,10 @@ it is unavailable, load the Sideroom installation that provides it before procee
      app root and `bind` the actual page origin to that local project, or associate
      it through F7. Do not bind it to the parent folder merely because Pi runs there.
      With Code Inspector 2.0.9, `transformCode` checks that `filePath` exists before
-     transforming: a relative input must resolve from the runtime's working
-     directory. Romax's pattern works because its Docker working directory equals
-     Vite's app root. Verify this condition instead of copying it to every project.
-     Reject out-of-project references; do not relax Sideroom's path guards.
+     transforming: a relative input resolves only when the runtime's working
+     directory equals the app root. Verify that condition instead of assuming it
+     holds for every project. Reject out-of-project references; do not relax
+     Sideroom's path guards.
 4. Run the project's existing checks, restart the selected development service
    through its established workflow, and refresh the page. Reload Pi and the
    companion together if their visual protocols differ; preserve pairing.
