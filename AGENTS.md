@@ -12,17 +12,6 @@ it into the system prompt. `extensions/guidelines/` injects a short reminder;
 
 ## Source of truth
 
-- `extensions/research/index.ts` registers the `sideroom_research`
-  tool, rejects duplicate active requests, and cancels active work on session
-  start, branch navigation and shutdown. `delivery.ts` owns report delivery,
-  acknowledgement and retry. `agent.ts` builds its restricted in-memory agent
-  with parallel read-only tools; `reader.ts`, `search.ts`, and `git.ts` own its read-only
-  operations, including the bounded directory search (`reader.grep`); `git-client.ts` owns the fixed Git process boundary. `model.ts`
-  validates requests and results; `workflow.ts` owns cancellation and limits;
-  `partial.ts` and `report.ts` recover reports; `evidence.ts` and `reconcile.ts`
-  check file fingerprints and references; `revision.ts`, `usage.ts`, `limits.ts`,
-  and `output.ts` own their respective metadata and bounds; `execute.ts` composes
-  them. `docs/extensions/research.md` records its limits and evaluation.
 - `extensions/ask/index.ts` registers `sideroom_ask`.
 - `extensions/ask/execute.ts` runs one questionnaire batch.
 - `extensions/ask/model.ts` owns the schema, answer contract, and selection
@@ -325,17 +314,6 @@ JavaScript and TypeScript; put rationale in documentation rather than code comme
 
 ## Design rules
 
-- `sideroom_research` is `model-only`. For non-trivial work requiring code
-  exploration, instruct the parent to use it proactively without asking the user;
-  skip trivial work and respect explicit user restrictions. It uses the current model
-  registry and never launches nested agents, runs project scripts, or changes
-  files. Its five read-only tools run in parallel, `research_grep` searches
-  literal text across one directory under bounded, ignore-aware limits, and the
-  per-turn partial-report instruction is absent so an intermediate tool turn
-  costs no JSON echo. It is Linux/WSL-only, has no web access, and leaves file sensitivity
-  judgments to the model as documented. Results stay on the originating session
-  branch. No research gate is allowed. Research may notify and resume the parent
-  when a background result is ready, without resuming after cancellation.
 - `sideroom_ask` is a normal parent-agent tool. One call is one 1–N batch.
 - Each question requires `recommendationIndex`, or `recommendedIndices` when it
   declares `selectionMode: "multiple"`. The UI always adds Out of scope and a
