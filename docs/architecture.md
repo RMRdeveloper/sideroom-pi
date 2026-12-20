@@ -33,7 +33,6 @@ every top-level `.ts` file there.
 ```text
 extensions/
   ask/            sideroom_ask
-  research/       optional focused read-only research
   todo/           sideroom_todo
   modified-files/ edited-file tracking
   visual-context/ F7 browser pairing, local source candidates and pending input context
@@ -82,17 +81,6 @@ single HTTP call, `context.ts` the direct-import context, `imports.ts` the
 module paths a body imports, `workflow.ts` bounded questionnaire/completion requests and
 observed evidence, `key.ts` the owner-only key file, and `ui.ts` the masked `F10`
 screen.
-
-`research` registers one optional parent tool. `agent.ts` creates an in-memory
-agent with the parent model registry and only bounded project and Git tools,
-executed in parallel.
-`reader.ts` owns Linux path opening and the bounded directory search, `evidence.ts` file fingerprints,
-`reconcile.ts` unverified findings, and `workflow.ts` the cooperative deadline
-and partial results. `execute.ts` combines the report, Git revision and usage;
-`output.ts` bounds what the tool returns. Its result details travel with the
-session branch. Session start, branch navigation and shutdown cancel active
-research; there is no research settle continuation or project state file.
-See [research](extensions/research.md) for security and platform limits.
 
 ## Lifecycle events
 

@@ -22,9 +22,7 @@ Persona corrections ignore symbols quoted from code or logs, allow one steer per
 run, and reserve a turn of their own for flattering or meta prose. Jev builds
 its context from direct imports and the nearby test instead of walking the
 repository, drops a note when a file it was built from changes, and reviews
-questionnaire wording only with `jev.reviewQuestions`. Research runs its
-read-only tools in parallel and gains `research_grep`, a bounded literal search
-over one directory.
+questionnaire wording only with `jev.reviewQuestions`.
 
 `npm run turn:report` reports how many model calls each prompt cost and where
 the overhead went.
