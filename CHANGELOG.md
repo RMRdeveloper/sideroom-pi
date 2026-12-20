@@ -1,5 +1,12 @@
 # Changelog
 
+## 10.0.0
+
+### Major Changes
+
+- d4a0012: Remove `sideroom_research` and its extension. The package no longer ships the
+  research agent, its read-only tools, or its documentation.
+
 ## 9.5.0
 
 ### Minor Changes
