@@ -1,5 +1,57 @@
 # Changelog
 
+## 9.5.0
+
+### Minor Changes
+
+- a403d83: Every `sideroom_ask` batch now ends on a submit step, and the user can leave a
+  note there. Choosing an option no longer sends the batch by itself, including a
+  batch with a single question: the submit step shows the answers plus **Send
+  answers** and **Add a note**, and the note editor accepts several lines.
+  
+  The note travels with the answers in the tool text, the result rendering and the
+  `details` payload, and `ASK_PROMPT_GUIDELINES` tells the model to read it as part
+  of the answer even when it narrows a chosen option. It is never an answer of its
+  own: it fills no unanswered question and cannot be requested or suppressed
+  through the tool schema.
+- d401c20: Spend turns on quality instead of habit. A loaded coding guide now stays valid
+  for the whole session until compaction or a branch change, `sideroom_guidelines`
+  runs in parallel with reads, and documentation or configuration files no longer
+  need a guide.
+  
+  The end-of-run review fires only on evidence: an actionable mechanical note, a
+  semantic note, a non-trivial source change without tests, or a wide change with
+  no semantic review. Clean runs without those signals close without another turn,
+  documentation-only changes skip the code review, and a second review pass needs
+  a new signal. The passive `done` check-command observer was removed so piped or
+  custom check commands never cause false verification passes.
+  
+  Rules split actionable `warn` findings from advisory `hint` ones, so a style
+  note no longer keeps the review open. `clear-names` leaves `result` and `data`
+  alone, and a new `focused-tests` rule catches `.only` left in a test file.
+  
+  Persona corrections ignore symbols quoted from code or logs, allow one steer per
+  run, and reserve a turn of their own for flattering or meta prose. Jev builds
+  its context from direct imports and the nearby test instead of walking the
+  repository, drops a note when a file it was built from changes, and reviews
+  questionnaire wording only with `jev.reviewQuestions`. Research runs its
+  read-only tools in parallel and gains `research_grep`, a bounded literal search
+  over one directory.
+  
+  `npm run turn:report` reports how many model calls each prompt cost and where
+  the overhead went.
+
+### Patch Changes
+
+- a403d83: Move the shared seams under `extensions/shared/` so no extension reaches into
+  another's internals. Both added-line comparisons now live in
+  `shared/added-lines.ts`, and the todo widget refresh channel and the tool-text
+  voice note have shared owners. The path-to-language decision lives in
+  `shared/language.ts`, so `rules`, `guidelines` and `jev` read one table instead
+  of reaching into the rules catalogue. Jev's tsconfig alias parser and its import
+  extraction are their own pure modules, and `ask` keeps its questionnaire state
+  in a pure reducer with its own tests instead of inside the view.
+
 ## 9.4.0
 
 ### Minor Changes
